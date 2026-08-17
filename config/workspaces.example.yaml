@@ -1,0 +1,24 @@
+# Example workspace config. Copy this file per machine, e.g.:
+#   cp config/workspaces.example.yaml config/workspaces.mymac.yaml
+# then point RCM_CONFIG at it in .env (see .env.example).
+#
+# Both YAML and JSON are supported. YAML lets you temporarily disable a
+# workspace by commenting it out instead of deleting it.
+
+defaults:
+  # WSL only: the WSL distro that `wsl.exe -d <distro>` should target.
+  distro: Ubuntu
+  # Local clones live under this directory, conventionally two levels deep:
+  # <base_path>/<org>/<repo>. Relative workspace paths resolve against it.
+  base_path: /home/REPLACE_ME/repository/github.com
+  # Optional: tag every session name with a per-machine suffix, so sessions
+  # from different machines are distinguishable in the Claude Recents list.
+  # name_suffix: dev
+
+workspaces:
+  - name: my-first-repo
+    path: some-org/my-first-repo
+  - name: my-second-repo
+    path: some-org/my-second-repo
+  # - name: temporarily-disabled
+  #   path: some-org/temporarily-disabled

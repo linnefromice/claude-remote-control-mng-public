@@ -1,0 +1,15 @@
+# Local environment (per-machine config selection)
+.env
+
+# Per-machine workspace configs (keep the committed example only)
+config/workspaces.*.yaml
+config/workspaces.*.yml
+config/workspaces.*.json
+!config/workspaces.example.yaml
+
+# Test artifacts
+tests/fixtures/.tmp/
+
+# Editor
+*.swp
+.DS_Store

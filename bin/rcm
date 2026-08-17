@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve RCM_ROOT relative to this script, following symlinks so that
+# putting `rcm` somewhere on PATH via a symlink (e.g. ~/bin/rcm) still works.
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  case "$SOURCE" in
+    /*) ;;
+    *)  SOURCE="$SCRIPT_DIR/$SOURCE" ;;
+  esac
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+RCM_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+export RCM_ROOT
+
+# Source libraries
+# shellcheck source=../lib/dotenv.sh
+source "$RCM_ROOT/lib/dotenv.sh"
+# shellcheck source=../lib/platform.sh
+source "$RCM_ROOT/lib/platform.sh"
+# shellcheck source=../lib/config.sh
+source "$RCM_ROOT/lib/config.sh"
+# shellcheck source=../lib/log.sh
+source "$RCM_ROOT/lib/log.sh"
+# shellcheck source=../lib/sync.sh
+source "$RCM_ROOT/lib/sync.sh"
+# shellcheck source=../lib/launcher.sh
+source "$RCM_ROOT/lib/launcher.sh"
+# shellcheck source=../lib/launcher-tmux.sh
+source "$RCM_ROOT/lib/launcher-tmux.sh"
+# shellcheck source=../lib/viewer-mac.sh
+source "$RCM_ROOT/lib/viewer-mac.sh"
+# shellcheck source=../lib/state.sh
+source "$RCM_ROOT/lib/state.sh"
+# shellcheck source=../lib/logs.sh
+source "$RCM_ROOT/lib/logs.sh"
+# shellcheck source=../lib/health.sh
+source "$RCM_ROOT/lib/health.sh"
+# shellcheck source=../lib/wrappers.sh
+source "$RCM_ROOT/lib/wrappers.sh"
+
+# Source subcommand implementations. Order doesn't matter at source time
+# (functions are only resolved when called), but down.sh defines the
+# `_rcm_down_pgrep` helper that status.sh also uses.
+# shellcheck source=../lib/commands/sync.sh
+source "$RCM_ROOT/lib/commands/sync.sh"
+# shellcheck source=../lib/commands/list.sh
+source "$RCM_ROOT/lib/commands/list.sh"
+# shellcheck source=../lib/commands/up.sh
+source "$RCM_ROOT/lib/commands/up.sh"
+# shellcheck source=../lib/commands/spot.sh
+source "$RCM_ROOT/lib/commands/spot.sh"
+# shellcheck source=../lib/commands/down.sh
+source "$RCM_ROOT/lib/commands/down.sh"
+# shellcheck source=../lib/commands/status.sh
+source "$RCM_ROOT/lib/commands/status.sh"
+# shellcheck source=../lib/commands/logs.sh
+source "$RCM_ROOT/lib/commands/logs.sh"
+# shellcheck source=../lib/commands/restart.sh
+source "$RCM_ROOT/lib/commands/restart.sh"
+# shellcheck source=../lib/commands/fork.sh
+source "$RCM_ROOT/lib/commands/fork.sh"
+# shellcheck source=../lib/commands/reset.sh
+source "$RCM_ROOT/lib/commands/reset.sh"
+# shellcheck source=../lib/commands/view.sh
+source "$RCM_ROOT/lib/commands/view.sh"
+# shellcheck source=../lib/commands/handover.sh
+source "$RCM_ROOT/lib/commands/handover.sh"
+
+# Load .env from repo root (unless RCM_SKIP_DOTENV=1)
+dotenv_load "$RCM_ROOT/.env"
+
+# Per-invocation temp dir for things like YAML→JSON conversion output. Set
+# up here in the parent shell so subshells (e.g. `$(config_normalize_to_json
+# ...)`) can write into it without their own EXIT trap deleting the file
+# the parent still needs. Cleaned up at script exit.
+if [ -z "${_RCM_TMPDIR:-}" ]; then
+  _RCM_TMPDIR=$(mktemp -d -t rcm.XXXXXX)
+  export _RCM_TMPDIR
+  trap 'rm -rf "${_RCM_TMPDIR:-}" 2>/dev/null' EXIT
+fi
+
+usage() {
+  cat <<'EOF'
+usage: rcm [sync|list|up|down|spot|status|logs|restart|fork|reset|view|handover]
+
+  sync                Run `git sync` on every configured repository (Mac/Linux/WSL).
+  list                Print configured workspaces and their status (Mac/Linux/WSL).
+  up [--no-sync]      Sync (unless --no-sync) then open Windows Terminal tabs with
+     [<name>...]      `claude --remote-control` (WSL only). When <name>... is given,
+                      only those workspaces (bare names from config) are launched.
+  down [--name N]     Terminate claude --remote-control sessions previously launched
+       [--force]      by rcm (WSL only). --name targets one, --force escalates to
+                      SIGKILL without waiting.
+  spot <name> <path>  Launch a single ad-hoc `claude --remote-control` tab for <path>.
+                      <path> may be absolute or relative to defaults.base_path
+                      (WSL only; no sync).
+  status [--json]     Show alive/dead status for each tracked session (WSL only).
+                      --json emits machine-readable output.
+  logs <name>         Show the captured stdout/stderr for a tracked session.
+       [-f] [--path]  -f live-tails the log; --path prints the file path only.
+  restart [--dry-run] Terminate and re-launch tracked sessions, reusing the
+          [<name>...] paths recorded in state (WSL only). With no names,
+                      restarts every tracked session.
+  fork <workspace>    Launch a parallel session for a configured workspace
+       [<tag>]        (WSL only). New name is <workspace>-<suffix>-<tag>
+                      (tag auto-numbers from 2 if omitted). --force replaces.
+  reset <name>        Relaunch claude inside the existing wt tab for <name>
+                      without closing it (WSL only). For full kill-and-reopen
+                      use `rcm restart` instead.
+  view <name>         Open a new Ghostty tab attached to <name>'s tmux
+                      window inside the shared rcm tmux session, so you
+                      can type into it directly (mac only). <name> is the
+                      canonical post-suffix name (same as `rcm down --name`).
+  handover save <n>   Ask the running Claude session to write a handoff note
+                      then wait for it and display it (mac only). Use when
+                      Claude is still interactive but stuck on a tool call.
+  handover apply <n>  Reset the session and prime the new Claude with the
+                      saved handoff note (mac only).
+  handover <name>     Hard-hang mode: extract context from the session log,
+                      reset, and inject automatically (mac only).
+
+If no subcommand is given, `up` is used on WSL and `sync` elsewhere.
+EOF
+}
+
+main() {
+  local first="${1:-}"
+  local sub=""
+  # Help short-circuit must precede the `-*` arm below, otherwise top-level
+  # `rcm -h` / `rcm --help` would be misrouted to the platform default
+  # subcommand and print that subcommand's help instead of global usage.
+  case "$first" in
+    -h|--help|help)
+      usage
+      return 0
+      ;;
+    ""|-*)
+      # No subcommand, or a leading flag like `rcm --no-sync`: pick the
+      # platform default and forward all original args.
+      if [ "$(detect_platform)" = "wsl" ]; then
+        sub="up"
+      else
+        sub="sync"
+      fi
+      ;;
+    *)
+      sub="$first"
+      shift
+      ;;
+  esac
+  case "$sub" in
+    sync)   cmd_sync "$@" ;;
+    list)   cmd_list "$@" ;;
+    up)     cmd_up "$@" ;;
+    down)   cmd_down "$@" ;;
+    spot)   cmd_spot "$@" ;;
+    status)  cmd_status "$@" ;;
+    logs)    cmd_logs "$@" ;;
+    restart) cmd_restart "$@" ;;
+    fork)    cmd_fork "$@" ;;
+    reset)   cmd_reset "$@" ;;
+    view)    cmd_view "$@" ;;
+    handover)     cmd_handover "$@" ;;
+    *)
+      echo "rcm: unknown subcommand: $sub" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"
