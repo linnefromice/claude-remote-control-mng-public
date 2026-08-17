@@ -105,9 +105,11 @@ EOF
   # Defense against PID reuse: a SIGKILL'd wrapper leaves a stale
   # marker, and the kernel may later assign that PID to an unrelated
   # process. Verify the live process is still our wrapper by checking
-  # its cmdline contains the helper script name. (Linux /proc; we're
-  # WSL-only anyway.) Set RCM_RESET_SKIP_CMDLINE_CHECK=1 to bypass for
-  # environments without /proc.
+  # its cmdline contains the helper script name. (Reads Linux /proc;
+  # fine because this wrapper-marker branch only runs on WSL — macOS
+  # reset returned earlier via tmux respawn-window.) Set
+  # RCM_RESET_SKIP_CMDLINE_CHECK=1 to bypass for environments without
+  # /proc.
   if [ "${RCM_RESET_SKIP_CMDLINE_CHECK:-}" != "1" ] && [ -r "/proc/$pid/cmdline" ]; then
     if ! grep -aq "rcm-launch-claude.sh" "/proc/$pid/cmdline"; then
       echo "rcm reset: marker for '$name' points at pid $pid but its cmdline doesn't look like our wrapper (likely PID reuse after a SIGKILL); removing" >&2

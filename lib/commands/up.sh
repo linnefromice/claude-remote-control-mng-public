@@ -186,8 +186,8 @@ EOF
   count=$(printf '%s\n' "$launchable" | grep -c $'\t' || true)
   claude_flags="$(build_claude_flags "$config_path")" || return 1
   logs_dir="$(rcm_logs_dir_validated)" || return 1
-  # Ensure the logs dir exists before the launched bash tries to tee into
-  # it. mkdir -p is a no-op when it's already there.
+  # Ensure the logs dir exists before the launched session tries to write
+  # its log into it. mkdir -p is a no-op when it's already there.
   if [ "${RCM_DRY_RUN:-}" != "1" ]; then
     mkdir -p "$logs_dir"
   fi
@@ -235,8 +235,9 @@ EOF
 
   # Post-launch verification + auto-retry (opt-in via --verify). Skipped
   # entirely in dry-run (no tabs were opened). Waits for each launched
-  # session's log to report `Remote Control active`; any that don't within
-  # the timeout are `rcm reset` and re-checked, up to --retry times.
+  # session's log to report the remote-control active marker (`/rc active`,
+  # or `Remote Control active` on older claude builds); any that don't
+  # within the timeout are `rcm reset` and re-checked, up to --retry times.
   if [ "$verify" -eq 1 ] && [ "${RCM_DRY_RUN:-}" != "1" ]; then
     local verify_names=()
     while IFS=$'\t' read -r name path || [ -n "$name" ]; do

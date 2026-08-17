@@ -334,8 +334,8 @@ STUB
   # sub-command separator even inside double-quoted strings, so a literal
   # `;` in the inner makes wt try to exec the tail of the inner as a
   # separate command via the default profile (typically cmd.exe) and the
-  # whole thing fails with `error 2147942402 (0x80070002) ファイルが
-  # 見つかりません`. The inner is either a single `exec helper ...`
+  # whole thing fails with error 2147942402 (0x80070002), Windows'
+  # "file not found". The inner is either a single `exec helper ...`
   # (logs path) or `cd '...' && claude ...` (no-logs path) — neither
   # uses `;`.
   force_wsl
@@ -1255,7 +1255,7 @@ STUB
 }
 
 @test "_rcm_down_pgrep pattern matches cmdline with trailing flags" {
-  # Regression: PR #5 made the launcher always append a permission flag
+  # Regression: a launcher change made it always append a permission flag
   # after the --remote-control NAME argument, but cmd_down still used an
   # end-of-cmdline anchor — every `rcm down` reported "(no process)" for
   # live sessions. The new pattern allows trailing tokens.

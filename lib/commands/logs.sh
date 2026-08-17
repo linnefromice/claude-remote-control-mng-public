@@ -1,6 +1,7 @@
 # `rcm logs` — show or tail the stdout/stderr captured from a tracked
-# session. The launcher pipes claude through `tee -a <name>.log` so this
-# file is appended every time the session is (re)launched.
+# session. The launcher captures claude's output to `<name>.log` in append
+# mode (`script` on WSL, `tmux pipe-pane` on macOS), so the file grows
+# across every (re)launch of the session.
 # Depends on: lib/config.sh (validate_session_name), lib/logs.sh
 #             (rcm_log_file).
 cmd_logs() {

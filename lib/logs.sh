@@ -1,6 +1,7 @@
-# Per-session log storage helpers. The launcher tees each session's stdout
-# + stderr through `tee -a <file>` so the user can read past output after
-# the wt tab has scrolled or closed.
+# Per-session log storage helpers. The launcher captures each session's
+# stdout + stderr in append mode — via `script` on WSL, `tmux pipe-pane`
+# on macOS — so the user can read past output after the tab/window has
+# scrolled or closed.
 
 # Resolve the directory where session log files live.
 # Order:

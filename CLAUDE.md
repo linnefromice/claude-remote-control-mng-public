@@ -212,7 +212,9 @@ tagged with the previous suffix linger in state as orphans.
       same window; pipe-pane log survives) instead of the WSL wrapper +
       SIGUSR1 marker.
     - `up --verify` works on both: it reads each session's log (fed by
-      `script` on WSL, `pipe-pane` on mac) for `Remote Control active`.
+      `script` on WSL, `pipe-pane` on mac) for the remote-control active
+      marker (`/rc active`; older claude builds print `Remote Control
+      active`).
   macOS needs **bash 4+** (`brew install bash`; stock `/bin/bash` is 3.2 and
   the codebase uses bash-4 features) and **tmux** on PATH.
   NOTE: a freshly cloned repo shows claude's folder-trust prompt on first
