@@ -14,7 +14,8 @@ usage: rcm spot [--force] [--dry-run] <name> <path>
   Launch a single ad-hoc `claude --remote-control <name>` tab for <path>.
   <path> may be absolute or relative to defaults.base_path in the config.
   --force     Replace the state row for <name> if it already exists.
-  --dry-run   Print the wt.exe command without launching or updating state
+  --dry-run   Print the launch command (wt.exe on WSL, tmux on macOS)
+              without launching or updating state
               (equivalent to RCM_DRY_RUN=1).
 EOF
         return 0

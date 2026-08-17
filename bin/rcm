@@ -89,27 +89,28 @@ usage: rcm [sync|list|up|down|spot|status|logs|restart|fork|reset|view|handover]
 
   sync                Run `git sync` on every configured repository (Mac/Linux/WSL).
   list                Print configured workspaces and their status (Mac/Linux/WSL).
-  up [--no-sync]      Sync (unless --no-sync) then open Windows Terminal tabs with
-     [<name>...]      `claude --remote-control` (WSL only). When <name>... is given,
+  up [--no-sync]      Sync (unless --no-sync) then launch `claude --remote-control`
+     [<name>...]      for each workspace — Windows Terminal tabs on WSL, tmux
+                      windows on macOS (WSL/macOS). When <name>... is given,
                       only those workspaces (bare names from config) are launched.
   down [--name N]     Terminate claude --remote-control sessions previously launched
-       [--force]      by rcm (WSL only). --name targets one, --force escalates to
+       [--force]      by rcm (WSL/macOS). --name targets one, --force escalates to
                       SIGKILL without waiting.
   spot <name> <path>  Launch a single ad-hoc `claude --remote-control` tab for <path>.
                       <path> may be absolute or relative to defaults.base_path
-                      (WSL only; no sync).
-  status [--json]     Show alive/dead status for each tracked session (WSL only).
+                      (WSL/macOS; no sync).
+  status [--json]     Show alive/dead status for each tracked session (WSL/macOS).
                       --json emits machine-readable output.
   logs <name>         Show the captured stdout/stderr for a tracked session.
        [-f] [--path]  -f live-tails the log; --path prints the file path only.
   restart [--dry-run] Terminate and re-launch tracked sessions, reusing the
-          [<name>...] paths recorded in state (WSL only). With no names,
+          [<name>...] paths recorded in state (WSL/macOS). With no names,
                       restarts every tracked session.
   fork <workspace>    Launch a parallel session for a configured workspace
-       [<tag>]        (WSL only). New name is <workspace>-<suffix>-<tag>
+       [<tag>]        (WSL/macOS). New name is <workspace>-<suffix>-<tag>
                       (tag auto-numbers from 2 if omitted). --force replaces.
-  reset <name>        Relaunch claude inside the existing wt tab for <name>
-                      without closing it (WSL only). For full kill-and-reopen
+  reset <name>        Relaunch claude inside the existing tab/window for <name>
+                      without closing it (WSL/macOS). For full kill-and-reopen
                       use `rcm restart` instead.
   view <name>         Open a new Ghostty tab attached to <name>'s tmux
                       window inside the shared rcm tmux session, so you

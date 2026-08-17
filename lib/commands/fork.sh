@@ -27,7 +27,8 @@ usage: rcm fork [--force] [--dry-run] <workspace> [<tag>]
   workspace. The new session name is `<workspace>-<suffix>-<tag>`
   (auto-numbered starting at 2 when <tag> is omitted).
   --force     Replace the existing session with this name if one exists.
-  --dry-run   Print the wt.exe command without launching or updating state.
+  --dry-run   Print the launch command (wt.exe on WSL, tmux on macOS)
+              without launching or updating state.
 EOF
         return 0 ;;
       -*)

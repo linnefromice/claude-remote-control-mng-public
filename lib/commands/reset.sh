@@ -18,15 +18,16 @@ cmd_reset() {
       -h|--help)
         cat <<'EOF'
 usage: rcm reset <name>
-  Relaunch claude inside the existing wt tab for session <name>,
-  without closing the tab. Useful when claude itself is in a bad state
-  (transient cloud error, cache overrun) but the tab + log capture are
-  fine. For a full kill-and-reopen, use `rcm restart` instead.
+  Relaunch claude inside the existing wt tab (WSL) or tmux window
+  (macOS) for session <name>, without closing it. Useful when claude
+  itself is in a bad state (transient cloud error, cache overrun) but
+  the tab + log capture are fine. For a full kill-and-reopen, use
+  `rcm restart` instead.
 
-  <name> must match a session currently launched by rcm with the
-  in-tab restart wrapper (i.e., launched after the rcm reset feature
-  landed). Older sessions don't have the wrapper marker file; restart
-  them once via `rcm restart <name>` to migrate.
+  On WSL, <name> must match a session currently launched by rcm with
+  the in-tab restart wrapper (i.e., launched after the rcm reset
+  feature landed). Older sessions don't have the wrapper marker file;
+  restart them once via `rcm restart <name>` to migrate.
 EOF
         return 0 ;;
       -*)

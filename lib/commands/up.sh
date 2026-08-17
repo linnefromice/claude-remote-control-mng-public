@@ -42,7 +42,8 @@ cmd_up() {
 usage: rcm up [--no-sync] [--dry-run] [--verify] [--retry N]
               [--timeout S] [--poll S] [<name>...]
   --no-sync   Skip the `git sync` step before launching tabs.
-  --dry-run   Print the wt.exe command line without launching tabs or
+  --dry-run   Print the launch command (wt.exe on WSL, tmux on macOS)
+              without launching tabs or
               touching the state file. Equivalent to setting RCM_DRY_RUN=1
               (the env var is still respected).
   --verify    After launching, wait for each session's log to report

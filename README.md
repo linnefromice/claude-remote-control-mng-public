@@ -144,9 +144,40 @@ repo to translate natural-language requests like "open a remote-control claude
 for X" into `rcm spot` / `rcm fork` invocations — resolving the active config,
 searching `base_path` for the repo, and picking a unique session name.
 
+## Repository layout
+
+```
+bin/rcm             thin dispatcher: resolves RCM_ROOT, sources lib/, routes cmd_*
+lib/
+  platform.sh       wsl / mac / linux detection and gating
+  dotenv.sh         .env loader (RCM_CONFIG selection)
+  config.sh         config resolution, JSON/YAML normalization, name/path validation
+  state.sh          session tracking (TSV under $XDG_STATE_HOME/rcm/)
+  logs.sh, log.sh   per-session log paths and output formatting
+  sync.sh           git sync for every configured workspace
+  launcher.sh       WSL backend: builds the wt.exe new-tab command lines
+  rcm-launch-claude.sh  WSL wrapper: runs claude under script(1), SIGUSR1 = in-tab reset
+  wrappers.sh       WSL wrapper PID marker files (reset targets)
+  launcher-tmux.sh  macOS backend: one tmux window per workspace, pipe-pane logs
+  health.sh         log-based liveness checks (up --verify, handover)
+  viewer-mac.sh     Ghostty attach for `rcm view`
+  commands/         one file per subcommand (cmd_sync, cmd_up, ...)
+config/workspaces.example.yaml   copy per machine, point RCM_CONFIG at it
+tests/bats/         bats-core suite
+```
+
 ## Testing
 
 ```sh
 # Install bats-core first (brew install bats-core / apt-get install bats)
 bats tests/bats
 ```
+
+The suite stubs the platform probes (`RCM_PROC_VERSION`, `uname`) and the
+external binaries (`wt.exe`, `tmux`, `claude`, `pgrep`, `kill`), so it runs on
+any of Mac / Linux / WSL without launching anything real. One test exercises
+the Linux-only `/proc`-based PID-reuse guard and skips itself elsewhere.
+
+## License
+
+[MIT](LICENSE)
