@@ -22,8 +22,24 @@ The launch family (`up`, `down`, `status`, `spot`, `fork`, `restart`, `reset`,
 
 > **First launch of a freshly cloned repo**: claude shows a one-time
 > folder-trust prompt (separate from `--dangerously-skip-permissions`) that
-> blocks remote-control until accepted. `tmux attach -t rcm` (or focus the wt
-> tab) and press Enter once on that window.
+> blocks remote-control until accepted. rcm handles this for you on mac in two
+> layers:
+>
+> - `pre_trust_folder` (`lib/launcher-tmux.sh`) sets
+>   `.projects["<path>"].hasTrustDialogAccepted = true` in `~/.claude.json`
+>   before launching, which is where claude actually records consent. It merges
+>   into the existing entry and never creates the file, so nothing else in
+>   claude's state is disturbed. (It also pre-creates
+>   `~/.claude/projects/<slug>/`, which on its own is *not* enough — claude
+>   2.1.217 prompted anyway.)
+> - `rcm up --verify` auto-answers the prompt via `tmux send-keys` if it still
+>   shows up.
+>
+> If a session is `alive` in `rcm status` but never reaches remote-control,
+> check for the prompt with `rcm logs <name>` and answer it with
+> `tmux send-keys -t rcm:<name> "" Enter` (no attach needed). One known gap: a
+> second claude process running concurrently holds `~/.claude.json` in memory
+> and can write its copy back over what rcm set.
 
 ## Requirements
 
@@ -82,7 +98,7 @@ the example config is committed.
 |---|---|---|
 | `rcm sync` | Mac / Linux / WSL | Run `git sync` on every configured repo |
 | `rcm list` | Mac / Linux / WSL | Print configured workspaces and their on-disk status |
-| `rcm up [--no-sync] [--verify] [<name>...]` | WSL / macOS | Sync (unless `--no-sync`) then launch `claude --remote-control` for every configured workspace. When one or more bare workspace names are given, only those entries are launched. `--verify` reads each session's log after launch and reports whether Remote Control actually came up |
+| `rcm up [--no-sync] [--dry-run] [--verify] [--retry N] [--timeout S] [--poll S] [<name>...]` | WSL / macOS | Sync (unless `--no-sync`) then launch `claude --remote-control` for every configured workspace. When one or more bare workspace names are given, only those entries are launched. `--verify` reads each session's log after launch and `rcm reset`s any session that doesn't report remote-control active, retrying up to `--retry` times (`--retry` / `--timeout` / `--poll` each imply `--verify`). See the folder-trust note above for what `--verify` can and cannot prove |
 | `rcm spot <name> <path>` | WSL / macOS | Launch a single ad-hoc session. `<path>` may be absolute or relative to `defaults.base_path` |
 | `rcm down [--name N] [--force]` | WSL / macOS | Terminate `claude --remote-control` sessions launched by `rcm`. `--name` targets one; `--force` skips the SIGTERM grace period |
 | `rcm status [--json]` | WSL / macOS | Print alive/dead status (and PIDs) for each session tracked in the state file |
@@ -90,7 +106,8 @@ the example config is committed.
 | `rcm restart [--dry-run] [<name>...]` | WSL / macOS | Terminate and re-launch tracked sessions, reusing each session's recorded path. With no names, restarts all |
 | `rcm fork [--force] [--dry-run] <workspace> [<tag>]` | WSL / macOS | Launch a parallel session for a configured workspace. Name is `<workspace>-<suffix>-<tag>` (tag auto-numbers from 2 if omitted). Useful for a second tab on the same repo — e.g. one for implementation, another for investigation |
 | `rcm reset <name>` | WSL / macOS | Relaunch claude **inside the existing tab/window** without closing it — SIGUSR1 to the wrapper on WSL, `tmux respawn-window -k` on macOS. Use when claude itself is in a bad state but the tab + log capture are fine |
-| `rcm view <name>` | macOS | Open a new Ghostty tab attached directly to `<name>`'s tmux window, so you can type into that session immediately |
+| `rcm view [--dry-run] <name>` | macOS | Open a new Ghostty tab attached directly to `<name>`'s tmux window, so you can type into that session immediately |
+| `rcm view [--dry-run] --all` | macOS | The plural form: one tab per **configured** session that is currently running, in config order. Configured-but-not-running entries are listed on a `skipped` line; ad-hoc `spot` / `fork` windows are left alone (use `rcm view <name>` for those). Exits non-zero when the tmux session has no windows at all (nothing was launched), but exits 0 when it holds only ad-hoc windows |
 | `rcm handover save/apply/<name>` | macOS | Capture a stuck session's context and inject it into a fresh one. `save` asks the running claude to write a handoff note; `apply` resets and primes the new claude with it; the bare form extracts context from the session log (for hard hangs) and applies automatically |
 
 Sessions launched by `rcm up` / `rcm spot` / `rcm restart` capture their

@@ -1490,6 +1490,7 @@ STUB
   export RCM_TMUX_SESSION="rcmtest"
   export RCM_LAUNCH_SHELL="bash -c"
   export RCM_CLAUDE_PROJECTS="$TMP/claude-projects"
+  export RCM_CLAUDE_CONFIG="$TMP/claude.json"
 }
 
 @test "rcm up on mac launches a tmux window per workspace" {
@@ -1664,6 +1665,121 @@ STUB
   grep -F -q 'attach -t \"rcmtest:clean\"' "$TMP/osascript.log"
 }
 
+# ---------------------------------------------------------------------------
+# rcm view --all  (config-derived sessions that are currently running)
+# ---------------------------------------------------------------------------
+
+# Record every osascript invocation so tests can count opened tabs and
+# assert on the tmux targets embedded in each AppleScript payload.
+setup_osascript_recorder() {
+  cat > "$TMP/bin/fake-osascript" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >> "$TMP/osascript.log"
+exit 0
+STUB
+  chmod +x "$TMP/bin/fake-osascript"
+  export RCM_OSASCRIPT="$TMP/bin/fake-osascript"
+}
+
+# Number of Ghostty surfaces opened (one `attach -t` per surface).
+opened_tab_count() {
+  grep -c -F 'attach -t' "$TMP/osascript.log" 2>/dev/null || echo 0
+}
+
+@test "rcm view --all opens a tab for every configured session that is running" {
+  setup_mac_tmux
+  setup_osascript_recorder
+  run rcm up --no-sync
+  [ "$status" -eq 0 ]
+  run rcm view --all
+  [ "$status" -eq 0 ]
+  [ "$(opened_tab_count)" -eq 2 ]
+  grep -F -q 'attach -t \"rcmtest:clean\"' "$TMP/osascript.log"
+  grep -F -q 'attach -t \"rcmtest:feature\"' "$TMP/osascript.log"
+}
+
+@test "rcm view --all skips configured sessions that are not running" {
+  setup_mac_tmux
+  setup_osascript_recorder
+  run rcm up --no-sync clean
+  [ "$status" -eq 0 ]
+  run rcm view --all
+  [ "$status" -eq 0 ]
+  [ "$(opened_tab_count)" -eq 1 ]
+  grep -F -q 'attach -t \"rcmtest:clean\"' "$TMP/osascript.log"
+  # `feature` is configured but was never launched — reported, not opened.
+  [[ "$output" == *feature* ]]
+}
+
+@test "rcm view --all ignores running sessions that are not in the config" {
+  setup_mac_tmux
+  setup_osascript_recorder
+  run rcm up --no-sync clean
+  [ "$status" -eq 0 ]
+  # An ad-hoc `rcm spot` session: a live tmux window with no config entry.
+  run rcm spot dirty "$TMP/dirty"
+  [ "$status" -eq 0 ]
+  run rcm view --all
+  [ "$status" -eq 0 ]
+  [ "$(opened_tab_count)" -eq 1 ]
+  ! grep -F -q 'rcmtest:dirty' "$TMP/osascript.log"
+}
+
+@test "rcm view --all opens tabs in config order" {
+  setup_mac_tmux
+  setup_osascript_recorder
+  run rcm up --no-sync
+  [ "$status" -eq 0 ]
+  run rcm view --all
+  [ "$status" -eq 0 ]
+  # Config lists clean before feature, so clean's tab must be requested first.
+  run grep -n -F 'attach -t' "$TMP/osascript.log"
+  [[ "${lines[0]}" == *clean* ]]
+  [[ "${lines[1]}" == *feature* ]]
+}
+
+@test "rcm view --all succeeds without opening anything when no configured session runs" {
+  setup_mac_tmux
+  setup_osascript_recorder
+  # tmux session exists (so this is not the missing-session path) but holds
+  # only an unconfigured ad-hoc window.
+  run rcm spot dirty "$TMP/dirty"
+  [ "$status" -eq 0 ]
+  run rcm view --all
+  [ "$status" -eq 0 ]
+  [ "$(opened_tab_count)" -eq 0 ]
+  [[ "$output" == *"no configured session"* ]]
+}
+
+@test "rcm view --all errors when the tmux session does not exist" {
+  setup_mac_tmux
+  run rcm view --all
+  [ "$status" -ne 0 ]
+  [[ "$output" == *rcmtest* ]]
+  [[ "$output" != *osascript* ]]
+}
+
+@test "rcm view rejects --all together with a name" {
+  force_mac
+  run rcm view --all clean
+  [ "$status" -ne 0 ]
+  # Must be the mutual-exclusion diagnostic, not "unknown flag: --all"
+  # (which would pass a looser assertion while --all was unimplemented).
+  [[ "$output" == *"cannot be combined"* ]]
+}
+
+@test "rcm view --all --dry-run prints one osascript command per session and opens nothing" {
+  setup_mac_tmux
+  setup_osascript_recorder
+  run rcm up --no-sync
+  [ "$status" -eq 0 ]
+  run rcm view --all --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'\"rcmtest:clean\"'* ]]
+  [[ "$output" == *'\"rcmtest:feature\"'* ]]
+  [ ! -f "$TMP/osascript.log" ]
+}
+
 @test "rcm restart on mac replaces the claude process and keeps the window" {
   setup_mac_tmux
   rcm up --no-sync >/dev/null
@@ -1728,6 +1844,53 @@ STUB
   source "$RCM_LIB/launcher-tmux.sh"
   RCM_DRY_RUN=1 pre_trust_folder "/Users/foo/repo/github.com/_myorg/bar-baz"
   [ ! -d "$RCM_CLAUDE_PROJECTS/-Users-foo-repo-github.com--myorg-bar-baz" ]
+}
+
+@test "pre_trust_folder marks the path trusted in claude's config" {
+  setup_mac_tmux
+  source "$RCM_LIB/launcher-tmux.sh"
+  echo '{"projects":{}}' > "$RCM_CLAUDE_CONFIG"
+  pre_trust_folder "/Users/foo/repo/bar"
+  run jq -r '.projects["/Users/foo/repo/bar"].hasTrustDialogAccepted' "$RCM_CLAUDE_CONFIG"
+  [ "$output" = "true" ]
+}
+
+@test "pre_trust_folder preserves other keys in an existing project entry" {
+  setup_mac_tmux
+  source "$RCM_LIB/launcher-tmux.sh"
+  echo '{"projects":{"/Users/foo/repo/bar":{"allowedTools":["Bash"],"hasTrustDialogAccepted":false}}}' \
+    > "$RCM_CLAUDE_CONFIG"
+  pre_trust_folder "/Users/foo/repo/bar"
+  run jq -r '.projects["/Users/foo/repo/bar"] | .hasTrustDialogAccepted, .allowedTools[0]' "$RCM_CLAUDE_CONFIG"
+  [[ "$output" == *"true"* ]]
+  [[ "$output" == *"Bash"* ]]
+}
+
+@test "pre_trust_folder leaves other projects and top-level keys untouched" {
+  setup_mac_tmux
+  source "$RCM_LIB/launcher-tmux.sh"
+  echo '{"numStartups":7,"projects":{"/other":{"hasTrustDialogAccepted":true}}}' > "$RCM_CLAUDE_CONFIG"
+  pre_trust_folder "/Users/foo/repo/bar"
+  run jq -r '.numStartups, .projects["/other"].hasTrustDialogAccepted' "$RCM_CLAUDE_CONFIG"
+  [[ "$output" == *"7"* ]]
+  [[ "$output" == *"true"* ]]
+}
+
+@test "pre_trust_folder does not create claude's config when it is missing" {
+  setup_mac_tmux
+  source "$RCM_LIB/launcher-tmux.sh"
+  rm -f "$RCM_CLAUDE_CONFIG"
+  pre_trust_folder "/Users/foo/repo/bar"
+  [ ! -e "$RCM_CLAUDE_CONFIG" ]
+}
+
+@test "pre_trust_folder does not touch claude's config in dry-run mode" {
+  setup_mac_tmux
+  source "$RCM_LIB/launcher-tmux.sh"
+  echo '{"projects":{}}' > "$RCM_CLAUDE_CONFIG"
+  RCM_DRY_RUN=1 pre_trust_folder "/Users/foo/repo/bar"
+  run jq -r '.projects["/Users/foo/repo/bar"].hasTrustDialogAccepted' "$RCM_CLAUDE_CONFIG"
+  [ "$output" = "null" ]
 }
 
 @test "rcm up on mac pre-trusts each workspace path before launching" {
@@ -1839,6 +2002,33 @@ STUB
   source "$RCM_LIB/health.sh"
   TMP_LOG="$(mktemp)"
   printf 'Yes, I trust this folder\n' > "$TMP_LOG"
+  health_log_has_trust_prompt "$TMP_LOG"
+  rm -f "$TMP_LOG"
+}
+
+@test "health_log_has_trust_prompt detects the space-collapsed prompt question" {
+  source "$RCM_LIB/health.sh"
+  TMP_LOG="$(mktemp)"
+  printf 'Isthisaprojectyoucreatedoroneyoutrust?\n' > "$TMP_LOG"
+  health_log_has_trust_prompt "$TMP_LOG"
+  rm -f "$TMP_LOG"
+}
+
+@test "health_log_has_trust_prompt detects the space-collapsed trust option" {
+  source "$RCM_LIB/health.sh"
+  TMP_LOG="$(mktemp)"
+  printf '1.Yes,Itrustthisfolder\n' > "$TMP_LOG"
+  health_log_has_trust_prompt "$TMP_LOG"
+  rm -f "$TMP_LOG"
+}
+
+@test "health_log_has_trust_prompt detects the prompt through cursor-move escapes" {
+  source "$RCM_LIB/health.sh"
+  TMP_LOG="$(mktemp)"
+  # How the TUI actually writes it: each word placed with a column-move escape,
+  # so CSI stripping joins the words with no spaces.
+  printf 'Quick\x1b[7Gsafety\x1b[14Gcheck:\x1b[22GIs\x1b[25Gthis\x1b[30Ga\x1b[32Gproject\x1b[40Gyou\x1b[44Gcreated\x1b[52Gor\x1b[55Gone\x1b[59Gyou\x1b[63Gtrust?\n' \
+    > "$TMP_LOG"
   health_log_has_trust_prompt "$TMP_LOG"
   rm -f "$TMP_LOG"
 }

@@ -21,15 +21,32 @@ claude_project_slug() {
   echo "${slug//_/-}"
 }
 
-# Pre-create ~/.claude/projects/<slug>/ for <path> so Claude Code treats the
-# directory as already-trusted and skips the interactive folder-trust prompt
-# on first launch. Without this, a freshly cloned repo blocks remote-control
-# until the user manually presses Enter in the tmux window.
+# Mark <path> as already-trusted for Claude Code so a freshly cloned repo
+# doesn't block remote-control on the interactive folder-trust prompt. Two
+# steps, because the projects dir alone is NOT enough on current claude
+# (measured on 2.1.217, 2026-08-19 — it prompted anyway):
+#
+#   1. Pre-create ~/.claude/projects/<slug>/ (kept: harmless, and it is where
+#      the session transcript lands).
+#   2. Set `.projects["<path>"].hasTrustDialogAccepted = true` in
+#      ~/.claude.json, which is where claude actually records consent. Keyed
+#      by the literal absolute path, not the slug.
+#
+# Step 2 is best-effort and merges into the existing entry, so unrelated keys,
+# other projects, and top-level keys all survive. It never CREATES the config:
+# if ~/.claude.json is absent, claude has never run here and rcm won't invent
+# the shape of another tool's state file.
+#
+# CAVEAT: ~/.claude.json is claude's own live state file. Another claude
+# process running at the same time holds it in memory and may write its copy
+# back, dropping what we set. The window is small (we write before launching),
+# but a `--verify` auto-answer is still the backstop.
 #
 # Skipped when RCM_DRY_RUN=1 (nothing is launched, nothing to pre-trust) or
 # when RCM_SKIP_PRETRUST=1 (escape hatch for tests that don't want real dirs).
-# RCM_CLAUDE_PROJECTS overrides the base directory (default ~/.claude/projects)
-# so tests can redirect to a tmp path.
+# RCM_CLAUDE_PROJECTS overrides the projects directory (default
+# ~/.claude/projects) and RCM_CLAUDE_CONFIG the config file (default
+# ~/.claude.json) so tests can redirect both to a tmp path.
 pre_trust_folder() {
   local path="$1"
   [ "${RCM_DRY_RUN:-}" = "1" ] && return 0
@@ -38,6 +55,24 @@ pre_trust_folder() {
   local slug
   slug="$(claude_project_slug "$path")"
   mkdir -p "${projects_dir}/${slug}"
+
+  local cfg="${RCM_CLAUDE_CONFIG:-${HOME}/.claude.json}"
+  [ -f "$cfg" ] || return 0
+  # Already trusted -> don't rewrite claude's live state for nothing.
+  if [ "$(jq -r --arg p "$path" \
+        '.projects[$p].hasTrustDialogAccepted // false' "$cfg" 2>/dev/null)" = "true" ]; then
+    return 0
+  fi
+  local tmp
+  tmp="$(mktemp)" || return 0
+  if jq --arg p "$path" \
+       '.projects[$p] = ((.projects[$p] // {}) + {hasTrustDialogAccepted: true})' \
+       "$cfg" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    mv "$tmp" "$cfg"
+  else
+    rm -f "$tmp"
+    echo "rcm: could not pre-trust '$path' in $cfg (claude may prompt on launch)" >&2
+  fi
 }
 
 # Run tmux. RCM_TMUX overrides the binary (and may include flags, e.g.

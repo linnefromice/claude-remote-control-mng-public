@@ -116,6 +116,9 @@ usage: rcm [sync|list|up|down|spot|status|logs|restart|fork|reset|view|handover]
                       window inside the shared rcm tmux session, so you
                       can type into it directly (mac only). <name> is the
                       canonical post-suffix name (same as `rcm down --name`).
+  view --all          Same, for every configured session that is running
+                      (config order). Skips configured sessions that aren't
+                      running and ad-hoc spot/fork windows.
   handover save <n>   Ask the running Claude session to write a handoff note
                       then wait for it and display it (mac only). Use when
                       Claude is still interactive but stuck on a tool call.
