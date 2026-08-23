@@ -67,7 +67,13 @@ health_log_has_trust_prompt() {
   local stripped
   stripped="$(tail -c +"$((start_byte + 1))" "$log_file" 2>/dev/null \
     | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
-  printf '%s' "$stripped" | grep -qE '(I trust this folder|Is this a project you (created|trust))'
+  # The TUI positions each word with a cursor-move escape, so after CSI
+  # stripping the words join with no spaces at all
+  # (`Isthisaprojectyoucreatedoroneyoutrust?`). Allow optional whitespace
+  # between every word — same trap `health_log_state` handles for
+  # `/rc connecting`.
+  printf '%s' "$stripped" \
+    | grep -qE '(I[[:space:]]*trust[[:space:]]*this[[:space:]]*folder|Is[[:space:]]*this[[:space:]]*a[[:space:]]*project[[:space:]]*you[[:space:]]*(created|trust))'
 }
 
 # Current size of a session's log in bytes (0 if absent). Callers record

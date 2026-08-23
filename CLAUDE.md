@@ -13,6 +13,14 @@ act as the natural-language front end for ad-hoc `rcm spot` launches.
 - `bin/rcm list` — print configured workspaces and their on-disk status.
 - `bin/rcm up [--no-sync] [<name>...]` — launch configured workspaces. With one or
   more bare names, only those are launched (rest of config skipped).
+  Add `--verify` when you care that the sessions actually came up: it waits
+  for each log to report remote-control active and `rcm reset`s the ones
+  that don't (`--retry N` / `--timeout S` / `--poll S` tune it and each
+  implies `--verify`). Prefer this over launching and eyeballing `rcm
+  status`, which only proves the process exists. Read the caveat in
+  `lib/health.sh` first: a locally-active-yet-cloud-stale session still
+  classifies as active, so `--verify` catches "never started" and "stuck
+  connecting", not "unreachable from the phone".
 - `bin/rcm down [--name N] [--force]` — terminate sessions launched by `rcm`.
 - `bin/rcm spot <name> <path>` — ad-hoc launch of a single `claude --remote-control` tab.
 - `bin/rcm status [--json]` — alive/dead state of tracked sessions. Use `--json`
@@ -41,6 +49,19 @@ act as the natural-language front end for ad-hoc `rcm spot` launches.
   of `tmux attach -t rcm` + manual window switching. Use this when the
   user wants to actually interact with a running mac session, not just
   watch its log (`rcm logs -f`) or reset claude inside it (`rcm reset`).
+- `bin/rcm view --all` — the plural form: one tab per **configured**
+  session that is currently running, in config order. Use it when the
+  user wants the whole set they launched with `rcm up` made visible
+  instead of naming each one. Scope is the intersection of the config's
+  names and the tmux session's windows, so:
+    - configured but not running → listed on one `skipped` line, not opened;
+    - running but NOT in the config → left alone. `rcm spot` / `rcm fork`
+      windows are ad-hoc, so reach for `rcm view <name>` for those. If the
+      user asks for "everything" and an ad-hoc session is up, say which ones
+      `--all` will miss rather than assuming they meant it.
+  Two empty cases differ deliberately: no tmux windows at all is treated as
+  "nothing was launched" and exits non-zero, while a session holding only
+  ad-hoc windows prints a note and exits 0. Takes `--dry-run`.
 - `bin/rcm handover <save|apply> <name>` — mac only: capture a stuck
   session's context and inject it into a fresh session. `save` while
   claude is still interactive; `apply` to reset + prime the new claude;
@@ -219,8 +240,23 @@ tagged with the previous suffix linger in state as orphans.
   the codebase uses bash-4 features) and **tmux** on PATH.
   NOTE: a freshly cloned repo shows claude's folder-trust prompt on first
   launch (separate from `--dangerously-skip-permissions`), which blocks
-  remote-control until accepted — `tmux attach -t rcm` and press Enter
-  once on that window.
+  remote-control until accepted. rcm handles it in two layers on mac:
+  `pre_trust_folder` (`lib/launcher-tmux.sh`) sets
+  `.projects["<path>"].hasTrustDialogAccepted = true` in `~/.claude.json`
+  before launch — that key, not `~/.claude/projects/<slug>/`, is what claude
+  reads as consent (2.1.217 prompted with only the dir present). It merges into
+  the existing entry, skips when already true, and never creates the file. Then
+  `rcm up --verify` (`lib/commands/up.sh`) auto-answers via `tmux send-keys` if
+  the prompt appears anyway.
+  Two things to remember when debugging this: a concurrently-running claude can
+  write its in-memory `~/.claude.json` back over what rcm set; and the symptom
+  is `rcm status` reporting `alive` while `health_log_state` stays `unknown`.
+  Answer it manually with `tmux send-keys -t rcm:<name> "" Enter`.
+  When matching claude's TUI output in a log, remember the TUI positions each
+  word with a cursor-move escape, so CSI stripping joins words with NO spaces
+  (`Isthisaprojectyoucreatedoroneyoutrust?`). Both `health_log_state` and
+  `health_log_has_trust_prompt` allow `[[:space:]]*` between words for this
+  reason — any new log matcher must too.
 - The launcher uses `wsl.exe -d <distro> bash -ilc "..."`. Session names must
   not contain quotes, dollar signs, backticks, backslashes, TAB, newline, or
   regex metacharacters (`. * + ? [ ] ( ) { } | ^`). Paths have the same rule
