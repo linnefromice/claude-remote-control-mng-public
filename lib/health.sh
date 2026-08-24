@@ -27,12 +27,25 @@
 # Classify a log file's remote-control state, optionally ignoring the
 # first <start_byte> bytes (output from prior runs).
 # Usage: health_log_state <log_file> [start_byte]  ->  "active"|"connecting"|"unknown"
-#   - missing file / no new content      -> unknown
-#   - new content has `/rc active` (or `Remote Control active`)      -> active
-#   - else new content has `/rc connecting` (or `Remote Control connecting`) -> connecting
-#   - otherwise                           -> unknown
-# A successful start prints `connecting…` then `active`, and `active`
-# persists, so presence checks are order-independent and robust.
+#   - missing file / no new content -> unknown
+#   - new content has any active marker (see ACTIVE WORDINGS) -> active
+#   - else new content has a connecting marker -> connecting
+#   - otherwise -> unknown
+# A successful start prints `connecting…` then the active message, and the
+# active message persists, so presence checks are order-independent. `active`
+# is therefore tested FIRST — a log almost always contains both.
+#
+# ACTIVE WORDINGS
+#   claude has used three renderings, all of which must match:
+#     `Remote Control active`      — historical
+#     `/rc active`                 — intermediate
+#     `/remote-control is active`  — claude 2.1.x (by far the most common in
+#                                    real logs, and the one a `/rc`-keyed
+#                                    matcher silently missed, which made
+#                                    `up --verify` reset healthy sessions)
+#   Do NOT loosen these into a bare `/rc` prefix test: real logs contain
+#   `/rcm-article`, `/rcm-launch-claude` and similar slash commands that share
+#   it.
 health_log_state() {
   local log_file="$1" start_byte="${2:-0}"
   [ -f "$log_file" ] || { echo "unknown"; return 0; }
@@ -47,7 +60,8 @@ health_log_state() {
   # current claude rendering (`/rc active`). For `connecting`, claude
   # interleaves a cursor-move escape between `/rc` and `connecting`, so after
   # CSI stripping they join as `/rcconnecting` — allow optional whitespace.
-  if printf '%s' "$stripped" | grep -qE '(Remote Control|/rc)[[:space:]]*active'; then
+  if printf '%s' "$stripped" \
+       | grep -qE '((Remote Control|/rc)[[:space:]]*active|/remote-control[[:space:]]*is[[:space:]]*active)'; then
     echo "active"
   elif printf '%s' "$stripped" | grep -qE '(Remote Control|/rc)[[:space:]]*connecting'; then
     echo "connecting"
