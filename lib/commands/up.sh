@@ -297,7 +297,12 @@ EOF
         done
       fi
       if [ "$is_pending" -eq 1 ]; then
-        log_health "$name" failed "$verify_timeout" "$attempt"
+        # Re-read the state so the summary can say WHY. `failed` (remote
+        # control dropped) calls for a different fix than no marker at all,
+        # and the previous code reported both as "no Remote Control active".
+        log_health "$name" \
+          "$(health_log_state "$(rcm_log_file "$name")" "${verify_baseline[$name]:-0}")" \
+          "$verify_timeout" "$attempt"
         failed=1
       else
         log_health "$name" active

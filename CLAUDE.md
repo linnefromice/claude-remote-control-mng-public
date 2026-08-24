@@ -233,12 +233,23 @@ tagged with the previous suffix linger in state as orphans.
       same window; pipe-pane log survives) instead of the WSL wrapper +
       SIGUSR1 marker.
     - `up --verify` works on both: it reads each session's log (fed by
-      `script` on WSL, `pipe-pane` on mac) for the remote-control active
-      marker. claude has used three wordings — `Remote Control active`,
-      `/rc active`, and (on 2.1.x, the common one) `/remote-control is
-      active` — so if `--verify` ever starts reporting FAILED for sessions
-      that plainly work, check `health_log_state` against a real log before
-      believing it.
+      `script` on WSL, `pipe-pane` on mac) and classifies it via
+      `health_log_state` as `active` / `connecting` / `failed` / `unknown`.
+      Two things to know before trusting or debugging it:
+        - The status markers are the TUI **footer**, re-rendered constantly,
+          so state comes from the LAST marker in the window — not from whether
+          a marker is present anywhere. A session that connected and later
+          dropped reads `failed`, which is the point.
+        - claude has used three active wordings (`Remote Control active`,
+          `/rc active`, and on 2.1.x the common `/remote-control is active`).
+          If `--verify` ever reports FAILED for sessions that plainly work,
+          check `health_log_state` against a real log before believing it —
+          that exact bug shipped once.
+      `failed` means claude reported the connection dropped. `rcm reset` often
+      fixes it, but not when the log says `OAuth token unavailable` — that
+      needs `/login` inside the session. `rcm status` is unaffected by any of
+      this (it uses pgrep, not the log), so `alive` + `failed` is a normal and
+      important combination: the process is up, the phone can't reach it.
   macOS needs **bash 4+** (`brew install bash`; stock `/bin/bash` is 3.2 and
   the codebase uses bash-4 features) and **tmux** on PATH.
   NOTE: a freshly cloned repo shows claude's folder-trust prompt on first

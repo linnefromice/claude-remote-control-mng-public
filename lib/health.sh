@@ -2,19 +2,23 @@
 # Requires bash 4+ and (for log-path resolution) lib/logs.sh sourced first.
 #
 # WHAT THIS CAN AND CANNOT SEE
-#   These helpers inspect each session's captured log for the remote-control
-#   status marker that `claude --remote-control` prints once its local
-#   handshake starts — current claude renders it as `/rc active` (older
-#   builds printed `Remote Control active`); both wordings are matched. That
-#   proves claude STARTED and got far enough to attempt a remote-control
-#   connection — it does NOT prove the session is reachable from the cloud.
+#   These helpers read each session's captured log and report what CLAUDE
+#   ITSELF last said about its remote-control connection. That is a report of
+#   claude's belief, not an independent reachability check: nothing here talks
+#   to the cloud.
 #
-#   Observed failure mode (PC crash → relaunch): the local log showed
-#   `Remote Control active` while the cloud side was stale and the tab was
-#   unusable. A log-based probe necessarily classifies that as `active`
-#   (healthy). So `rcm up --verify` catches "claude never started" and
-#   "stuck on `connecting…`", but a locally-active-yet-cloud-stale session
-#   is a blind spot — recover those with a manual `rcm reset <name>`.
+#   What it does catch: claude never started, claude stuck on `connecting…`,
+#   and — since `failed` was added — a connection claude noticed it had lost
+#   (`/rc failed`, `Remote Control disconnected`). The last of those was
+#   previously invisible: classification was by PRESENCE of a marker, so a
+#   session that connected once kept its `active` message forever and read as
+#   healthy for the rest of the log's life. State is now taken from the LAST
+#   marker instead (see health_log_state).
+#
+#   What it still cannot catch: a session the cloud has given up on while
+#   claude's own footer still says active. Observed once after a PC crash →
+#   relaunch: locally active, remotely unusable. No log-based probe can see
+#   that; recover with a manual `rcm reset <name>`.
 #
 # WHY OFFSETS MATTER
 #   The launcher captures each session under `script --append`, so a log
@@ -26,26 +30,38 @@
 
 # Classify a log file's remote-control state, optionally ignoring the
 # first <start_byte> bytes (output from prior runs).
-# Usage: health_log_state <log_file> [start_byte]  ->  "active"|"connecting"|"unknown"
-#   - missing file / no new content -> unknown
-#   - new content has any active marker (see ACTIVE WORDINGS) -> active
-#   - else new content has a connecting marker -> connecting
-#   - otherwise -> unknown
-# A successful start prints `connecting…` then the active message, and the
-# active message persists, so presence checks are order-independent. `active`
-# is therefore tested FIRST — a log almost always contains both.
+# Usage: health_log_state <log_file> [start_byte]
+#   -> "active" | "connecting" | "failed" | "unknown"
 #
-# ACTIVE WORDINGS
-#   claude has used three renderings, all of which must match:
-#     `Remote Control active`      — historical
-#     `/rc active`                 — intermediate
-#     `/remote-control is active`  — claude 2.1.x (by far the most common in
-#                                    real logs, and the one a `/rc`-keyed
-#                                    matcher silently missed, which made
-#                                    `up --verify` reset healthy sessions)
+# CLASSIFIED BY THE LAST MARKER, NOT BY PRESENCE
+#   The status markers below are the TUI FOOTER, re-rendered on every screen
+#   update, so the one nearest the end of the log is the current state. Only
+#   `/remote-control is active` is a one-shot message. That asymmetry is why a
+#   presence test is wrong: a session that connected and later dropped keeps
+#   its active message forever and would read as healthy for the rest of the
+#   log's life. Take the last marker and map it.
+#
+# MARKERS  (all allow `[[:space:]]*` between words: the TUI positions each word
+#           with a cursor-move escape, so CSI stripping can join them with no
+#           space at all — `/remote-controlisactive`)
+#   active      `/remote-control is active`  claude 2.1.x, the common one
+#               `/rc active`                 intermediate
+#               `Remote Control active`      historical
+#   connecting  `/rc connecting`             first connect
+#               `/rc reconnecting`           retrying — same actionable state
+#   failed      `/rc failed`
+#               `Remote Control failed`
+#               `Remote Control disconnected`
+#
 #   Do NOT loosen these into a bare `/rc` prefix test: real logs contain
 #   `/rcm-article`, `/rcm-launch-claude` and similar slash commands that share
 #   it.
+#
+# WHAT `failed` DOES AND DOESN'T TELL YOU
+#   It means the local end reports remote control down. `rcm reset` often
+#   fixes it (a respawned claude opens a fresh remote-control session), but
+#   not when the cause is `OAuth token unavailable` — that needs `/login` in
+#   the session. The log line right before the marker says which.
 health_log_state() {
   local log_file="$1" start_byte="${2:-0}"
   [ -f "$log_file" ] || { echo "unknown"; return 0; }
@@ -56,18 +72,24 @@ health_log_state() {
   local stripped
   stripped="$(tail -c +"$((start_byte + 1))" "$log_file" 2>/dev/null \
     | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
-  # Match both the historical wording (`Remote Control active`) and the
-  # current claude rendering (`/rc active`). For `connecting`, claude
-  # interleaves a cursor-move escape between `/rc` and `connecting`, so after
-  # CSI stripping they join as `/rcconnecting` — allow optional whitespace.
-  if printf '%s' "$stripped" \
-       | grep -qE '((Remote Control|/rc)[[:space:]]*active|/remote-control[[:space:]]*is[[:space:]]*active)'; then
-    echo "active"
-  elif printf '%s' "$stripped" | grep -qE '(Remote Control|/rc)[[:space:]]*connecting'; then
-    echo "connecting"
-  else
-    echo "unknown"
-  fi
+
+  # Every marker ends with the keyword that names its state, so the `case`
+  # below can key on the tail of whichever one came last.
+  local re='(/remote-control[[:space:]]*is[[:space:]]*active'
+  re+='|(Remote[[:space:]]*Control|/rc)[[:space:]]*active'
+  re+='|(Remote[[:space:]]*Control|/rc)[[:space:]]*(re)?connecting'
+  re+='|(Remote[[:space:]]*Control|/rc)[[:space:]]*failed'
+  re+='|Remote[[:space:]]*Control[[:space:]]*disconnected)'
+
+  local last
+  last="$(printf '%s' "$stripped" | grep -oE "$re" | tail -1)"
+
+  case "$last" in
+    *active)                echo "active" ;;
+    *connecting)            echo "connecting" ;;
+    *failed|*disconnected)  echo "failed" ;;
+    *)                      echo "unknown" ;;
+  esac
 }
 
 # Detect Claude's interactive folder-trust prompt in a log, examining only

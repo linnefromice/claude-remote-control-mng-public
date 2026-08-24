@@ -26,13 +26,25 @@ log_launch() {
 # Format a single post-launch verification result line.
 # Usage:
 #   log_health <name> active
-#   log_health <name> failed <timeout_secs> <resets>
+#   log_health <name> <last_state> <timeout_secs> <resets>
+#
+# <last_state> is health_log_state's verdict. `failed` gets its own wording
+# because it calls for a different action: the session DID reach the server
+# and then lost it, and a dropped connection caused by `OAuth token
+# unavailable` needs `/login` in the session rather than another reset. The
+# reason is on the log line just before the marker, so point the reader there.
+# Any other non-active state means no marker appeared at all.
 log_health() {
   local name="$1" state="$2"
   if [ "$state" = "active" ]; then
     printf '[verify] %-40s active\n' "$name"
+    return 0
+  fi
+  local timeout="${3:-?}" resets="${4:-0}"
+  if [ "$state" = "failed" ]; then
+    printf '[verify] %-40s FAILED (remote control disconnected after %ss, %s resets; see `rcm logs %s` — an OAuth failure needs /login, not a reset)\n' \
+      "$name" "$timeout" "$resets" "$name"
   else
-    local timeout="${3:-?}" resets="${4:-0}"
     printf '[verify] %-40s FAILED (no Remote Control active after %ss, %s resets)\n' \
       "$name" "$timeout" "$resets"
   fi

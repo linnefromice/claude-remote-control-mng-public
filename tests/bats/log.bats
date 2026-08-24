@@ -25,3 +25,37 @@ load '../helpers/setup.bash'
   result=$(log_launch 3)
   [ "$result" = "[launch] opening 3 session(s)..." ]
 }
+
+# log_health — the `up --verify` per-session summary line.
+#
+# The `failed` wording matters operationally: a session whose remote control
+# reported `failed` needs a different action from one that never printed a
+# status at all (a dropped connection may need `/login`, not another reset),
+# and before this distinction existed the summary said only "no Remote
+# Control active" for both.
+
+@test "log_health prints an active line" {
+  source "$RCM_LIB/log.sh"
+  result=$(log_health "linne" active)
+  [[ "$result" == *"[verify]"* ]]
+  [[ "$result" == *linne* ]]
+  [[ "$result" == *active* ]]
+}
+
+@test "log_health reports a timeout with no marker as FAILED with the timeout and reset count" {
+  source "$RCM_LIB/log.sh"
+  result=$(log_health "linne" unknown 20 1)
+  [[ "$result" == *FAILED* ]]
+  [[ "$result" == *20s* ]]
+  [[ "$result" == *"1 resets"* ]]
+}
+
+@test "log_health names a dropped remote control when the last state was failed" {
+  source "$RCM_LIB/log.sh"
+  result=$(log_health "linne" failed 20 1)
+  [[ "$result" == *FAILED* ]]
+  # Must say the connection dropped, not "never came up"...
+  [[ "$result" == *disconnected* ]]
+  # ...and point at the log, where the reason (e.g. OAuth) is written.
+  [[ "$result" == *"rcm logs"* ]]
+}
