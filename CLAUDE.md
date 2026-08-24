@@ -234,8 +234,11 @@ tagged with the previous suffix linger in state as orphans.
       SIGUSR1 marker.
     - `up --verify` works on both: it reads each session's log (fed by
       `script` on WSL, `pipe-pane` on mac) for the remote-control active
-      marker (`/rc active`; older claude builds print `Remote Control
-      active`).
+      marker. claude has used three wordings — `Remote Control active`,
+      `/rc active`, and (on 2.1.x, the common one) `/remote-control is
+      active` — so if `--verify` ever starts reporting FAILED for sessions
+      that plainly work, check `health_log_state` against a real log before
+      believing it.
   macOS needs **bash 4+** (`brew install bash`; stock `/bin/bash` is 3.2 and
   the codebase uses bash-4 features) and **tmux** on PATH.
   NOTE: a freshly cloned repo shows claude's folder-trust prompt on first

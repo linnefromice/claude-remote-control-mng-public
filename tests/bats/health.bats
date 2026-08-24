@@ -62,6 +62,49 @@ seed_connecting_rc() {
   [ "$(health_log_state "$RCM_LOGS_DIR/a.log")" = "connecting" ]
 }
 
+# The wording claude 2.1.x actually prints once remote control comes up is
+# `/remote-control is active` — NOT `/rc active`. Both forms below are copied
+# from real session logs: the plain one, and the form the TUI produces when it
+# positions each word with a cursor-move escape (CSI stripping then joins them
+# as `/remote-controlisactive`). A matcher keyed on `/rc` + `active` misses
+# both, which made `up --verify` reset healthy sessions.
+seed_active_remote_control() {
+  printf '\x1b[38;5;114m/remote-control is active\x1b[39m\n' > "$1"
+}
+seed_active_remote_control_collapsed() {
+  printf '\x1b[5G/remote-control\x1b[22Gis\x1b[25Gactive\x1b[39m\n' > "$1"
+}
+
+@test "health_log_state: /remote-control is active log -> active" {
+  source "$RCM_LIB/logs.sh"; source "$RCM_LIB/health.sh"
+  seed_active_remote_control "$RCM_LOGS_DIR/a.log"
+  [ "$(health_log_state "$RCM_LOGS_DIR/a.log")" = "active" ]
+}
+
+@test "health_log_state: space-collapsed /remote-controlisactive -> active" {
+  source "$RCM_LIB/logs.sh"; source "$RCM_LIB/health.sh"
+  seed_active_remote_control_collapsed "$RCM_LOGS_DIR/a.log"
+  [ "$(health_log_state "$RCM_LOGS_DIR/a.log")" = "active" ]
+}
+
+@test "health_log_state: active wins over an earlier connecting line" {
+  source "$RCM_LIB/logs.sh"; source "$RCM_LIB/health.sh"
+  # Real logs carry `/rc connecting` first and the active message later, so a
+  # matcher that only sees `connecting` would report a healthy session as still
+  # connecting forever.
+  printf '\x1b[38;5;220m/rc\x1b[68Gconnecting…\x1b[39m\n' > "$RCM_LOGS_DIR/a.log"
+  printf '\x1b[5G/remote-control\x1b[22Gis\x1b[25Gactive\x1b[39m\n' >> "$RCM_LOGS_DIR/a.log"
+  [ "$(health_log_state "$RCM_LOGS_DIR/a.log")" = "active" ]
+}
+
+@test "health_log_state: a /rcm-prefixed slash command is not read as active" {
+  source "$RCM_LIB/logs.sh"; source "$RCM_LIB/health.sh"
+  # `/rcm-article`, `/rcm-launch-claude` etc. appear in real logs and share the
+  # `/rc` prefix — they must not be mistaken for a status marker.
+  printf '/rcm-article and /rcm-launch-claude are active topics\n' > "$RCM_LOGS_DIR/a.log"
+  [ "$(health_log_state "$RCM_LOGS_DIR/a.log")" = "unknown" ]
+}
+
 @test "health_log_state: missing file -> unknown" {
   source "$RCM_LIB/logs.sh"; source "$RCM_LIB/health.sh"
   [ "$(health_log_state "$RCM_LOGS_DIR/nope.log")" = "unknown" ]
