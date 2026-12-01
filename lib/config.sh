@@ -66,14 +66,28 @@ config_normalize_to_json() {
   # this subshell. Falls back to a plain mktemp when called from a context
   # that didn't set up _RCM_TMPDIR (e.g. unit tests sourcing this directly).
   # Use a unique filename in either branch so back-to-back calls within one
-  # invocation don't clobber an earlier caller's output. The XXXXXX must be
-  # trailing: BSD mktemp (macOS) doesn't expand Xs followed by a suffix and
-  # creates a literal `...XXXXXX.json` that blocks every later call.
-  local tmp
+  # invocation don't clobber an earlier caller's output.
+  # NOTE: the X's must be the LAST characters of the template. BSD (macOS)
+  # mktemp only substitutes a trailing run of X's, so `config.XXXXXX.json`
+  # yields a file named literally `config.XXXXXX.json` and every subsequent
+  # call fails with "File exists". GNU mktemp tolerates a suffix, which is
+  # why this stayed invisible on WSL. Create with a trailing-X template,
+  # then rename to restore the .json extension.
+  local tmp tmp_base
   if [ -n "${_RCM_TMPDIR:-}" ] && [ -d "${_RCM_TMPDIR}" ]; then
-    tmp=$(mktemp "${_RCM_TMPDIR}/config.json.XXXXXX")
+    tmp_base=$(mktemp "${_RCM_TMPDIR}/config.XXXXXX")
   else
-    tmp=$(mktemp "${TMPDIR:-/tmp}/rcm-config.json.XXXXXX")
+    tmp_base=$(mktemp "${TMPDIR:-/tmp}/rcm-config.XXXXXX")
+  fi
+  if [ -z "$tmp_base" ] || [ ! -f "$tmp_base" ]; then
+    echo "rcm: could not create a temp file for the normalized config" >&2
+    return 1
+  fi
+  tmp="${tmp_base}.json"
+  if ! mv "$tmp_base" "$tmp"; then
+    echo "rcm: could not create a temp file for the normalized config" >&2
+    rm -f "$tmp_base"
+    return 1
   fi
   local yq_err
   if ! yq_err=$(yq -o=json "$src" 2>&1 > "$tmp"); then
@@ -283,4 +297,12 @@ config_permission_mode() {
 config_distro() {
   local file="$1"
   jq -r '.defaults.distro // ""' "$file"
+}
+
+# Print defaults.wsl_backend from config ("tmux" or "wt"), or empty if unset.
+# Consumed by rcm_backend (lib/platform.sh) on WSL, below RCM_WSL_BACKEND and
+# above the built-in default.
+config_wsl_backend() {
+  local file="$1"
+  jq -r '.defaults.wsl_backend // ""' "$file"
 }

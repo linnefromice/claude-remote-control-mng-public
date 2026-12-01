@@ -4,8 +4,8 @@ load '../helpers/setup.bash'
 
 @test "log_sync prints ok line" {
   source "$RCM_LIB/log.sh"
-  result=$(log_sync "alpha" "ok" "updated to abc1234 on main")
-  [ "$result" = "[sync] alpha   ✓ updated to abc1234 on main" ]
+  result=$(log_sync "delta" "ok" "updated to abc1234 on main")
+  [ "$result" = "[sync] delta   ✓ updated to abc1234 on main" ]
 }
 
 @test "log_sync prints warn line" {
@@ -36,15 +36,15 @@ load '../helpers/setup.bash'
 
 @test "log_health prints an active line" {
   source "$RCM_LIB/log.sh"
-  result=$(log_health "linne" active)
+  result=$(log_health "delta" active)
   [[ "$result" == *"[verify]"* ]]
-  [[ "$result" == *linne* ]]
+  [[ "$result" == *delta* ]]
   [[ "$result" == *active* ]]
 }
 
 @test "log_health reports a timeout with no marker as FAILED with the timeout and reset count" {
   source "$RCM_LIB/log.sh"
-  result=$(log_health "linne" unknown 20 1)
+  result=$(log_health "delta" unknown 20 1)
   [[ "$result" == *FAILED* ]]
   [[ "$result" == *20s* ]]
   [[ "$result" == *"1 resets"* ]]
@@ -52,7 +52,7 @@ load '../helpers/setup.bash'
 
 @test "log_health names a dropped remote control when the last state was failed" {
   source "$RCM_LIB/log.sh"
-  result=$(log_health "linne" failed 20 1)
+  result=$(log_health "delta" failed 20 1)
   [[ "$result" == *FAILED* ]]
   # Must say the connection dropped, not "never came up"...
   [[ "$result" == *disconnected* ]]

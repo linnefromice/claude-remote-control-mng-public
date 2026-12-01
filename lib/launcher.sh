@@ -102,6 +102,57 @@ launch_tabs() {
   eval "$cmd"
 }
 
+# Open one Windows Terminal tab per session (TSV name<TAB>path on stdin) that
+# ATTACHES to that session's window in the shared `rcm` tmux session, via
+# lib/rcm-attach.sh. This is the WSL tmux backend's viewer half: tmux_launch
+# starts claude in the tmux window, then this opens a tab so the same tab UX
+# as the wt backend is preserved — except closing the tab now only detaches.
+#
+# Arg 1: distro name (may be empty). The `path` column is ignored (the window
+# already exists); it is accepted so the same TSV that feeds tmux_launch can be
+# piped straight in.
+#
+# Same wt.exe quoting discipline as build_wt_args: tabs are separated by a
+# literal `\;`, the inner is a single `bash -ilc "..."` with no bare `;` and no
+# nested `"`. The tmux `;`/quoting needed for the grouped attach lives inside
+# rcm-attach.sh, reached here purely through single-quoted positional args.
+# Prints the full command including leading `wt.exe `; in RCM_DRY_RUN=1 it only
+# prints. Names are validated upstream (no quotes/`$`/backticks/backslashes).
+wt_view_windows() {
+  local distro="$1"
+  local session wsl_prefix out first name path
+  session="$(rcm_tmux_session)"
+  if [ -n "$distro" ]; then
+    wsl_prefix="wsl.exe -d $distro"
+  else
+    wsl_prefix="wsl.exe"
+  fi
+  out="wt.exe"
+  first=1
+  while IFS=$'\t' read -r name path || [ -n "$name" ]; do
+    [ -z "$name" ] && continue
+    if [ $first -eq 1 ]; then
+      first=0
+    else
+      out+=' \;'
+    fi
+    out+=" new-tab --title \"$name\" $wsl_prefix bash -ilc \"exec '$RCM_ROOT/lib/rcm-attach.sh' '$session' '$name'\""
+  done
+  if [ "$first" -eq 1 ]; then
+    # No rows on stdin — nothing to view. Emit nothing (not a bare `wt.exe`).
+    return 0
+  fi
+  if [ "${RCM_DRY_RUN:-}" = "1" ]; then
+    echo "$out"
+    return 0
+  fi
+  if ! command -v wt.exe >/dev/null 2>&1; then
+    echo "rcm: wt.exe not found in PATH (opening tmux viewer tabs requires Windows Terminal; use --no-view to skip)" >&2
+    return 1
+  fi
+  eval "$out"
+}
+
 # Build the extra `claude` flag string from defaults.permission_mode.
 # Unset / empty → `--dangerously-skip-permissions` (the rcm default).
 # Any non-empty value → `--permission-mode '<value>'` (single-quoted so

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rcm board</title>
+<style>
+  :root { --bg:#111418; --fg:#f2f4f6; --dim:#9aa4ae; --ask:#f5c542; --done:#4cc38a; --work:#7aa7ff; --card:#1b2027; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:20px/1.4 system-ui, -apple-system, "Hiragino Sans", sans-serif; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:12px 20px; color:var(--dim); font-size:18px; gap:12px; flex-wrap:wrap; }
+  header .stale { color:#ff6b6b; font-weight:700; }
+  header button { font:inherit; background:var(--card); color:var(--fg); border:1px solid #333b45; border-radius:12px; padding:10px 16px; min-height:56px; }
+  section { padding:4px 20px 12px; }
+  h2 { font-size:22px; margin:12px 0 8px; color:var(--dim); font-weight:600; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:12px; background:var(--card); border-radius:16px; padding:14px 20px; margin:8px 0; min-height:72px; }
+  .name { font-size:30px; font-weight:700; word-break:break-all; }
+  .meta { font-size:20px; color:var(--dim); white-space:nowrap; margin-left:auto; }
+  .ask .row { border-left:10px solid var(--ask); animation:pulse 1.6s ease-in-out infinite; }
+  .done .row { border-left:10px solid var(--done); }
+  .work .row { border-left:10px solid var(--work); }
+  .done button { font:inherit; font-size:22px; min-width:96px; min-height:64px; border-radius:14px; border:0; background:#2c3440; color:var(--fg); }
+  details { padding:0 20px 20px; color:var(--dim); }
+  details .row { min-height:56px; }
+  details .name { font-size:22px; font-weight:500; }
+  .empty { color:var(--dim); font-size:20px; padding:6px 4px; }
+  @keyframes pulse { 50% { background:#2a2617; } }
+</style>
+</head>
+<body>
+<header>
+  <span id="info">読み込み中…</span>
+  <span>
+    <button id="sound" type="button">音: オフ（タップで有効）</button>
+    <button id="speak" type="button">読み上げ: オフ</button>
+  </span>
+</header>
+<section class="ask"><h2>🟡 答え待ち</h2><div id="ask"></div></section>
+<section class="done"><h2>🟢 終わった</h2><div id="done"></div></section>
+<section class="work"><h2>⚪ 作業中</h2><div id="work"></div></section>
+<details><summary>待機・停止</summary><div id="other"></div></details>
+<script src="board.js"></script>
+<script>
+(function () {
+  var KEY = 'rcm-board-memory', SKEY = 'rcm-board-settings';
+  function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } }
+  function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  var memory = load(KEY, {});
+  var settings = load(SKEY, {speak: false});
+  var soundOn = false, ctx = null, lastOk = 0, interval = 10000;
+
+  function ago(ms) {
+    var m = Math.floor((Date.now() - ms) / 60000);
+    return m < 1 ? 'たった今' : (m < 60 ? m + ' 分前から' : Math.floor(m / 60) + ' 時間 ' + (m % 60) + ' 分前から');
+  }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function row(name, meta, extra) {
+    var r = el('div', 'row'), left = el('div');
+    left.appendChild(el('div', 'name', name));
+    r.appendChild(left); r.appendChild(el('div', 'meta', meta));
+    if (extra) r.appendChild(extra);
+    return r;
+  }
+  function fill(id, items, make) {
+    var box = document.getElementById(id); box.textContent = '';
+    if (!items.length) { box.appendChild(el('div', 'empty', 'なし')); return; }
+    items.forEach(function (it) { box.appendChild(make(it)); });
+  }
+  function beep(freq, dur, times) {
+    if (!soundOn || !ctx) return;
+    for (var i = 0; i < times; i++) {
+      var o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + i * (dur + 0.12);
+      o.frequency.value = freq; g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + dur);
+    }
+  }
+  function say(text) {
+    if (!settings.speak || !('speechSynthesis' in window)) return;
+    var u = new SpeechSynthesisUtterance(text); u.lang = 'ja-JP'; speechSynthesis.speak(u);
+  }
+  function render(view, data) {
+    fill('ask', view.asking, function (it) { return row(it.name, ago(it.since)); });
+    fill('done', view.finished, function (it) {
+      var b = el('button', null, '見た');
+      b.onclick = function () { memory = RcmBoard.dismiss(memory, it.name); save(KEY, memory); refresh(); };
+      return row(it.name, ago(it.since).replace('前から', '前'), b);
+    });
+    fill('work', view.working, function (it) { return row(it.name, ''); });
+    fill('other', view.other, function (it) { return row(it.name, it.activity === 'dead' ? '停止' : '待機'); });
+    var gen = Date.parse(data.generated_at);
+    document.getElementById('info').textContent = (data.host || '') + '・更新 ' + new Date(gen).toLocaleTimeString('ja-JP');
+  }
+  var lastData = null;
+  function refresh() {
+    if (!lastData) return;
+    var view = RcmBoard.computeBoard(memory, lastData.sessions || [], Date.now());
+    memory = view.memory; save(KEY, memory); render(view, lastData);
+    view.events.forEach(function (ev) {
+      if (ev.type === 'asking') { beep(880, 0.18, 3); say(ev.name + ' が質問しています'); }
+      else { beep(660, 0.25, 1); say(ev.name + ' が終わりました'); }
+    });
+  }
+  function poll() {
+    fetch('status.json?t=' + Date.now(), {cache: 'no-store'}).then(function (r) {
+      if (!r.ok) throw new Error(r.status); return r.json();
+    }).then(function (data) {
+      lastData = data; lastOk = Date.now(); refresh();
+    }).catch(function () {}).then(function () {
+      var info = document.getElementById('info');
+      var gen = lastData ? Date.parse(lastData.generated_at) : 0;
+      if (!lastOk || Date.now() - lastOk > interval * 3 || Date.now() - gen > interval * 6) {
+        info.innerHTML = ''; info.appendChild(el('span', 'stale', 'PC に届いていない（最後の更新: ' + (gen ? new Date(gen).toLocaleTimeString('ja-JP') : 'なし') + '）'));
+      }
+    });
+  }
+  document.getElementById('sound').onclick = function () {
+    if (!ctx) { var C = window.AudioContext || window.webkitAudioContext; if (C) ctx = new C(); }
+    if (ctx && ctx.state === 'suspended') ctx.resume();
+    soundOn = !soundOn; this.textContent = soundOn ? '音: オン' : '音: オフ（タップで有効）';
+    if (soundOn) beep(660, 0.15, 1);
+  };
+  var sp = document.getElementById('speak');
+  function spText() { sp.textContent = settings.speak ? '読み上げ: オン' : '読み上げ: オフ'; }
+  sp.onclick = function () { settings.speak = !settings.speak; save(SKEY, settings); spText(); };
+  spText();
+  poll(); setInterval(poll, interval);
+  setInterval(refresh, 30000); // keep "N 分前" fresh between polls
+})();
+</script>
+</body>
+</html>

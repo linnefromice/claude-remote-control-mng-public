@@ -86,7 +86,7 @@ _handover_save() {
   local msg="Please write a handoff note to ${handoff_file} covering: current task, what was in progress, key context, decisions made, and next steps. Be concise but complete. Write the note to that exact file path now."
 
   echo "[handover] injecting save prompt into '$name'..."
-  rcm_tmux send-keys -t "$session:$name" "$msg" Enter
+  rcm_tmux send-keys -t "$(rcm_tmux_window "$name" "$session")" "$msg" Enter
 
   printf '[handover] waiting up to %ss for handoff file' "$timeout"
   local start=$SECONDS
@@ -147,7 +147,7 @@ _handover_apply() {
 
   local msg="I'm resuming from the previous session. Please read ${handoff_file} for context and continue from there."
   echo "[handover] injecting handoff prompt into '$name'..."
-  rcm_tmux send-keys -t "$session:$name" "$msg" Enter
+  rcm_tmux send-keys -t "$(rcm_tmux_window "$name" "$session")" "$msg" Enter
 
   rm -f "$handoff_file"
   echo "[handover] '$name' handed over successfully"
@@ -184,7 +184,6 @@ _handover_hard() {
 # --- main dispatcher --------------------------------------------------------
 
 cmd_handover() {
-  require_platform_any mac || return 1
 
   local sub="" name="" tail_lines=150
 
@@ -234,6 +233,8 @@ EOF
   fi
 
   validate_session_name "$name" "rcm handover: name" || return 1
+
+  require_tmux_backend || return 1
 
   case "${sub:-hard}" in
     save)  _handover_save  "$name" ;;

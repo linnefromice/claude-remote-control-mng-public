@@ -2,12 +2,13 @@
 # named) workspaces.
 # Depends on: lib/platform.sh, lib/config.sh, lib/sync.sh, lib/launcher.sh
 #             (build_claude_flags), lib/launcher-tmux.sh (launch_dispatch),
-#             lib/state.sh, lib/log.sh.
+#             lib/state.sh, lib/log.sh, lib/commands/down.sh (_rcm_down_pgrep).
 cmd_up() {
   require_platform_any wsl mac || return 1
 
   local skip_sync=0
   local verify=0
+  local group=""
   # Health-check knobs. Env vars provide defaults (handy for tests);
   # explicit flags override them.
   local verify_timeout="${RCM_HEALTH_TIMEOUT:-20}"
@@ -17,8 +18,15 @@ cmd_up() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --no-sync) skip_sync=1; shift ;;
+      --no-view) export RCM_NO_VIEW=1; shift ;;
       --dry-run) RCM_DRY_RUN=1; shift ;;
       --verify) verify=1; shift ;;
+      --group)
+        if [ $# -lt 2 ]; then
+          echo "rcm up: --group requires a value" >&2
+          return 1
+        fi
+        group="$2"; shift 2 ;;
       --retry)
         if [ $# -lt 2 ]; then
           echo "rcm up: --retry requires a value" >&2
@@ -40,10 +48,13 @@ cmd_up() {
       -h|--help)
         cat <<'EOF'
 usage: rcm up [--no-sync] [--dry-run] [--verify] [--retry N]
-              [--timeout S] [--poll S] [<name>...]
+              [--timeout S] [--poll S] [--group G] [--no-view] [<name>...]
   --no-sync   Skip the `git sync` step before launching tabs.
-  --dry-run   Print the launch command (wt.exe on WSL, tmux on macOS)
-              without launching tabs or
+  --no-view   WSL tmux backend only: launch the sessions in tmux but do NOT
+              open Windows Terminal viewer tabs for them (handy when driving
+              everything from the phone). Same as RCM_NO_VIEW=1. No effect on
+              the wt backend or on mac.
+  --dry-run   Print the wt.exe command line without launching tabs or
               touching the state file. Equivalent to setting RCM_DRY_RUN=1
               (the env var is still respected).
   --verify    After launching, wait for each session's log to report
@@ -57,9 +68,17 @@ usage: rcm up [--no-sync] [--dry-run] [--verify] [--retry N]
               (default 1). Implies --verify.
   --timeout S Seconds to wait for `active` per attempt (default 20).
   --poll S    Log poll interval in seconds (default 1).
+  --group G   Record the launched sessions under group G, so they can be
+              stopped together later with `rcm down --group G`.
   <name>      One or more workspace names from the config (bare, without
               the defaults.name_suffix). When given, only those workspaces
               are launched; otherwise the full configured set is used.
+              `<org>/<repo>` or a GitHub URL also works: it resolves to the
+              configured workspace at <base_path>/<org>/<repo>. An unknown
+              name prints close matches from the config and from repos on
+              disk, with the command to launch each.
+  Workspaces whose claude is already running are skipped; use
+  `rcm restart` or `rcm reset` to relaunch them.
 EOF
         return 0
         ;;
@@ -73,6 +92,10 @@ EOF
         ;;
     esac
   done
+
+  if [ -n "$group" ]; then
+    validate_session_name "$group" "rcm up: --group" || return 1
+  fi
 
   # Validate the numeric knobs once, up-front, so a bad value fails before
   # we launch anything rather than mid-verification.
@@ -104,6 +127,12 @@ EOF
     explicit_request=1
     local r want_names=()
     for r in "${requested[@]}"; do
+      # `org/repo` or a GitHub URL: map it to the configured workspace at
+      # <base_path>/<org>/<repo>, or explain how to add it.
+      case "$r" in
+        */*)
+          r="$(_up_resolve_ref "$r" "$config_path" "$tsv" "$suffix")" || return 1 ;;
+      esac
       validate_session_name "$r" "rcm up: name" || return 1
       if [ -n "$suffix" ]; then
         case "$r" in
@@ -134,6 +163,11 @@ EOF
       row=$(echo "$tsv" | awk -F'\t' -v t="$w" '$1 == t')
       if [ -z "$row" ]; then
         echo "rcm up: '$w' is not in the active config" >&2
+        if [ -n "$suffix" ]; then
+          _up_suggest "${w%-"$suffix"}" "$config_path" "$tsv" "$suffix" >&2
+        else
+          _up_suggest "$w" "$config_path" "$tsv" "$suffix" >&2
+        fi
         return 1
       fi
       found_tsv+="$row"$'\n'
@@ -147,34 +181,29 @@ EOF
     echo "$tsv" | sync_all
   fi
 
-  # Only launch tabs for workspaces whose path exists and is a git repo.
-  # Skipped workspaces (missing path / not a git repo) must not get tabs.
-  local launchable name path skipped
-  launchable=$(echo "$tsv" | while IFS=$'\t' read -r name path || [ -n "$name" ]; do
+  # Only launch workspaces whose path exists and is a git repo.
+  local launchable="" name path skipped=""
+  while IFS=$'\t' read -r name path || [ -n "$name" ]; do
     [ -z "$name" ] && continue
     if [ -d "$path" ] && [ -d "$path/.git" ]; then
-      printf '%s\t%s\n' "$name" "$path"
+      launchable+="$name"$'\t'"$path"$'\n'
+    elif [ "$explicit_request" -eq 1 ]; then
+      skipped+="$name"$'\n'
     fi
-  done)
+  done <<< "$tsv"
+  launchable="${launchable%$'\n'}"
+  skipped="${skipped%$'\n'}"
 
   # When the user explicitly named workspaces but one or more were dropped
   # from launchable (missing path / not a git repo), surface that as an
   # error — silent success would mislead any wrapper script that asked
   # rcm to launch a specific set.
-  if [ "$explicit_request" -eq 1 ]; then
-    skipped=$(echo "$tsv" | while IFS=$'\t' read -r name path || [ -n "$name" ]; do
+  if [ -n "$skipped" ]; then
+    while IFS= read -r name; do
       [ -z "$name" ] && continue
-      if [ ! -d "$path" ] || [ ! -d "$path/.git" ]; then
-        printf '%s\n' "$name"
-      fi
-    done)
-    if [ -n "$skipped" ]; then
-      while IFS= read -r name; do
-        [ -z "$name" ] && continue
-        echo "rcm up: '$name' was requested but cannot be launched (missing path or not a git repo)" >&2
-      done <<< "$skipped"
-      return 1
-    fi
+      echo "rcm up: '$name' was requested but cannot be launched (missing path or not a git repo)" >&2
+    done <<< "$skipped"
+    return 1
   fi
 
   if [ -z "$launchable" ]; then
@@ -182,12 +211,30 @@ EOF
     return 0
   fi
 
+  # Leave workspaces whose claude is already running alone. Launching again
+  # would start a second claude on the same name and a duplicate state row;
+  # relaunching on purpose is what `rcm restart` / `rcm reset` are for.
+  local not_running=""
+  while IFS=$'\t' read -r name path || [ -n "$name" ]; do
+    [ -z "$name" ] && continue
+    if _rcm_down_pgrep "$name" >/dev/null 2>&1; then
+      echo "[launch] skipping $name (already running; use rcm restart or rcm reset to relaunch)"
+    else
+      not_running+="$name"$'\t'"$path"$'\n'
+    fi
+  done <<< "$launchable"
+  launchable="${not_running%$'\n'}"
+  if [ -z "$launchable" ]; then
+    echo "[launch] nothing to launch (every requested workspace is already running)"
+    return 0
+  fi
+
   local count claude_flags logs_dir
   count=$(printf '%s\n' "$launchable" | grep -c $'\t' || true)
   claude_flags="$(build_claude_flags "$config_path")" || return 1
   logs_dir="$(rcm_logs_dir_validated)" || return 1
-  # Ensure the logs dir exists before the launched session tries to write
-  # its log into it. mkdir -p is a no-op when it's already there.
+  # Ensure the logs dir exists before the launched bash tries to tee into
+  # it. mkdir -p is a no-op when it's already there.
   if [ "${RCM_DRY_RUN:-}" != "1" ]; then
     mkdir -p "$logs_dir"
   fi
@@ -230,14 +277,13 @@ EOF
         fi
       fi
     done <<< "$launchable"
-    printf '%s\n' "$launchable" | state_append_batch
+    printf '%s\n' "$launchable" | state_append_batch "$group"
   fi
 
   # Post-launch verification + auto-retry (opt-in via --verify). Skipped
   # entirely in dry-run (no tabs were opened). Waits for each launched
-  # session's log to report the remote-control active marker (`/rc active`,
-  # or `Remote Control active` on older claude builds); any that don't
-  # within the timeout are `rcm reset` and re-checked, up to --retry times.
+  # session's log to report `Remote Control active`; any that don't within
+  # the timeout are `rcm reset` and re-checked, up to --retry times.
   if [ "$verify" -eq 1 ] && [ "${RCM_DRY_RUN:-}" != "1" ]; then
     local verify_names=()
     while IFS=$'\t' read -r name path || [ -n "$name" ]; do
@@ -246,6 +292,10 @@ EOF
     done <<< "$launchable"
 
     echo "[verify] waiting up to ${verify_timeout}s for Remote Control to come up..."
+    # The trust auto-answer sends keystrokes, which only the tmux backend can
+    # do. Resolve the backend once — not per poll — so the hot loop stays tight.
+    local verify_backend
+    verify_backend="$(rcm_backend)"
     local attempt=0 pending=("${verify_names[@]}")
     while [ "${#pending[@]}" -gt 0 ]; do
       # Poll every still-pending session's log in one loop (round-robin) so
@@ -259,9 +309,18 @@ EOF
           [ "$state" = "active" ] && continue
           # Auto-answer the folder-trust prompt if detected (pre_trust_folder
           # normally prevents it, but this catches edge cases / future changes).
-          if [ "$(detect_platform)" = "mac" ] && \
+          # Needs the tmux backend to send the keys (send-keys into the window).
+          if [ "$verify_backend" = "tmux" ] && \
              health_log_has_trust_prompt "$(rcm_log_file "$n")" "${verify_baseline[$n]:-0}"; then
-            rcm_tmux send-keys -t "$(rcm_tmux_session):$n" "" Enter 2>/dev/null || true
+            # The prompt's default-highlighted option is "No, exit" (verified
+            # live 2026-09-04/07) — a bare Enter confirmed it and killed
+            # claude, taking the tmux window down with it. Move the
+            # highlight to "Yes, I trust this folder" first. Two SEPARATE
+            # send-keys calls: claude's TUI needs the highlight to actually
+            # move before Enter confirms it, the same reasoning as
+            # resume_send in lib/resume.sh.
+            rcm_tmux send-keys -t "$(rcm_tmux_window "$n")" Down 2>/dev/null || true
+            rcm_tmux send-keys -t "$(rcm_tmux_window "$n")" Enter 2>/dev/null || true
           fi
           still+=("$n")
         done
@@ -311,5 +370,88 @@ EOF
     if [ "$failed" -eq 1 ]; then
       return 1
     fi
+  fi
+  return 0
+}
+
+# Resolve an `<org>/<repo>` or GitHub URL request to the BARE name of the
+# configured workspace whose path is <base_path>/<org>/<repo>. On a miss,
+# print how to get it running and return 1.
+_up_resolve_ref() {
+  local ref="$1" config_path="$2" tsv="$3" suffix="$4" parsed org repo base dest name
+  if ! parsed="$(_up_parse_ref "$ref")"; then
+    echo "rcm up: '$ref' is neither a workspace name nor <org>/<repo>" >&2
+    return 1
+  fi
+  IFS=$'\t' read -r org repo <<< "$parsed"
+  base="$(jq -r '.defaults.base_path // ""' "$config_path")"
+  dest="${base%/}/$org/$repo"
+  name="$(awk -F'\t' -v p="$dest" '$2 == p { print $1; exit }' <<< "$tsv")"
+  if [ -n "$name" ]; then
+    [ -n "$suffix" ] && name="${name%-"$suffix"}"
+    printf '%s\n' "$name"
+    return 0
+  fi
+  echo "rcm up: $org/$repo is not in the active config" >&2
+  if [ -d "$dest/.git" ]; then
+    echo "  it is cloned at $dest — add it to the config's workspaces," >&2
+    echo "  or launch it once without registering: rcm spot $repo $org/$repo" >&2
+  else
+    echo "  it is not cloned under $base either; clone it there first" >&2
+  fi
+  return 1
+}
+
+# Parse a GitHub reference into "<org><TAB><repo>". Accepts <org>/<repo>,
+# github.com/<org>/<repo>, https://github.com/<org>/<repo>[.git] and
+# git@github.com:<org>/<repo>[.git]. Returns 1 for anything else.
+_up_parse_ref() {
+  local ref="$1" path org repo
+  case "$ref" in
+    git@github.com:*)     path="${ref#git@github.com:}" ;;
+    https://github.com/*) path="${ref#https://github.com/}" ;;
+    github.com/*)         path="${ref#github.com/}" ;;
+    *://*|git@*)          return 1 ;;
+    */*)                  path="$ref" ;;
+    *)                    return 1 ;;
+  esac
+  path="${path%/}"
+  path="${path%.git}"
+  case "$path" in */*) : ;; *) return 1 ;; esac
+  org="${path%%/*}"
+  repo="${path#*/}"
+  case "$repo" in */*) return 1 ;; esac
+  [ -n "$org" ] && [ -n "$repo" ] || return 1
+  printf '%s\t%s\n' "$org" "$repo"
+}
+
+# Print close matches for an unknown bare name <token>: configured
+# workspaces whose name contains it, and git repos under base_path whose
+# directory name contains it (case-insensitive). Never launches anything —
+# picking one is the caller's call.
+_up_suggest() {
+  local token="$1" config_path="$2" tsv="$3" suffix="$4" base hits repos lc
+  lc="$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')"
+  hits="$(awk -F'\t' -v s="$suffix" '{ n = $1; if (s != "") sub("-" s "$", "", n); print n }' <<< "$tsv" \
+    | awk -v t="$lc" 'index(tolower($0), t)')"
+  if [ -n "$hits" ]; then
+    echo "  configured workspaces matching '$token':"
+    printf '    rcm up %s\n' $hits
+  fi
+  base="$(jq -r '.defaults.base_path // ""' "$config_path")"
+  [ -n "$base" ] && [ -d "$base" ] || return 0
+  # <base_path>/<org>/<repo>/.git is depth 3; going deeper would walk every
+  # node_modules under base_path for a hint.
+  repos="$(find "$base" -maxdepth 3 -type d -name .git -prune 2>/dev/null \
+    | sed 's:/\.git$::' | awk -v t="$lc" '{ n = $0; sub(".*/", "", n); if (index(tolower(n), t)) print }' \
+    | while IFS= read -r d; do
+        awk -F'\t' -v p="$d" '$2 == p { found = 1 } END { exit !found }' <<< "$tsv" || echo "$d"
+      done)"
+  if [ -n "$repos" ]; then
+    echo "  unregistered repos under $base matching '$token':"
+    local d
+    while IFS= read -r d; do
+      printf '    rcm spot %s %s\n' "$(basename "$d")" "${d#"${base%/}"/}"
+    done <<< "$repos"
   fi
 }

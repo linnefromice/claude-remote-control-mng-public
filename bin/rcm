@@ -1,4 +1,17 @@
 #!/usr/bin/env bash
+# rcm needs bash 4+. `env bash` picks macOS /bin/bash (3.2) whenever /bin comes before
+# Homebrew in PATH (Claude Code shells, launchd jobs), and 3.2 trips over things like an
+# empty "${arr[@]}" under `set -u`. Re-exec under a newer bash when one is installed.
+# This block must stay bash-3.2 compatible.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+  for _rcm_bash in ${RCM_BASH:-} ${RCM_BASH_CANDIDATES:-/opt/homebrew/bin/bash /usr/local/bin/bash}; do
+    if [ -x "$_rcm_bash" ] && "$_rcm_bash" -c '[ "${BASH_VERSINFO[0]}" -ge 4 ]' 2>/dev/null; then
+      exec "$_rcm_bash" "$0" "$@"
+    fi
+  done
+  echo "rcm: bash 4+ is required (running ${BASH_VERSION:-unknown}). Install one (e.g. brew install bash) or point RCM_BASH at it." >&2
+  exit 1
+fi
 set -euo pipefail
 
 # Resolve RCM_ROOT relative to this script, following symlinks so that
@@ -33,6 +46,8 @@ source "$RCM_ROOT/lib/launcher.sh"
 source "$RCM_ROOT/lib/launcher-tmux.sh"
 # shellcheck source=../lib/viewer-mac.sh
 source "$RCM_ROOT/lib/viewer-mac.sh"
+# shellcheck source=../lib/viewer-wsl.sh
+source "$RCM_ROOT/lib/viewer-wsl.sh"
 # shellcheck source=../lib/state.sh
 source "$RCM_ROOT/lib/state.sh"
 # shellcheck source=../lib/logs.sh
@@ -41,6 +56,10 @@ source "$RCM_ROOT/lib/logs.sh"
 source "$RCM_ROOT/lib/health.sh"
 # shellcheck source=../lib/wrappers.sh
 source "$RCM_ROOT/lib/wrappers.sh"
+# shellcheck source=../lib/resume.sh
+source "$RCM_ROOT/lib/resume.sh"
+# shellcheck source=../lib/transcript.sh
+source "$RCM_ROOT/lib/transcript.sh"
 
 # Source subcommand implementations. Order doesn't matter at source time
 # (functions are only resolved when called), but down.sh defines the
@@ -69,6 +88,8 @@ source "$RCM_ROOT/lib/commands/reset.sh"
 source "$RCM_ROOT/lib/commands/view.sh"
 # shellcheck source=../lib/commands/handover.sh
 source "$RCM_ROOT/lib/commands/handover.sh"
+# shellcheck source=../lib/commands/board.sh
+source "$RCM_ROOT/lib/commands/board.sh"
 
 # Load .env from repo root (unless RCM_SKIP_DOTENV=1)
 dotenv_load "$RCM_ROOT/.env"
@@ -77,7 +98,9 @@ dotenv_load "$RCM_ROOT/.env"
 # up here in the parent shell so subshells (e.g. `$(config_normalize_to_json
 # ...)`) can write into it without their own EXIT trap deleting the file
 # the parent still needs. Cleaned up at script exit.
-if [ -z "${_RCM_TMPDIR:-}" ]; then
+# A caller may outlive the invocation that owned its exported temp directory.
+# Allocate our own directory in that case; never recreate or clean a parent's.
+if [ -z "${_RCM_TMPDIR:-}" ] || [ ! -d "$_RCM_TMPDIR" ]; then
   _RCM_TMPDIR=$(mktemp -d -t rcm.XXXXXX)
   export _RCM_TMPDIR
   trap 'rm -rf "${_RCM_TMPDIR:-}" 2>/dev/null' EXIT
@@ -85,33 +108,40 @@ fi
 
 usage() {
   cat <<'EOF'
-usage: rcm [sync|list|up|down|spot|status|logs|restart|fork|reset|view|handover]
+usage: rcm [sync|list|up|down|spot|status|logs|restart|fork|reset|view|handover|board]
+
+Launch-family commands (up, down, spot, status, restart, fork, reset) run on
+WSL (Windows Terminal tabs) and macOS (windows of the shared tmux session).
+Run `rcm <cmd> --help` for the full flag list of each command.
 
   sync                Run `git sync` on every configured repository (Mac/Linux/WSL).
   list                Print configured workspaces and their status (Mac/Linux/WSL).
   up [--no-sync]      Sync (unless --no-sync) then launch `claude --remote-control`
-     [<name>...]      for each workspace — Windows Terminal tabs on WSL, tmux
-                      windows on macOS (WSL/macOS). When <name>... is given,
-                      only those workspaces (bare names from config) are launched.
+     [--verify]       for each workspace. When <name>... is given, only those
+     [<name>...]      workspaces (bare names from config) are launched. --verify
+                      waits for Remote Control to come up and resets stragglers.
   down [--name N]     Terminate claude --remote-control sessions previously launched
-       [--force]      by rcm (WSL/macOS). --name targets one, --force escalates to
+       [--group G]    by rcm. --name targets one, --group the sessions launched
+       [--force]      with `--group G` (up/spot/fork), --force escalates to
                       SIGKILL without waiting.
-  spot <name> <path>  Launch a single ad-hoc `claude --remote-control` tab for <path>.
-                      <path> may be absolute or relative to defaults.base_path
-                      (WSL/macOS; no sync).
-  status [--json]     Show alive/dead status for each tracked session (WSL/macOS).
-                      --json emits machine-readable output.
+  spot <name> <path>  Launch a single ad-hoc `claude --remote-control` session for
+                      <path>. <path> may be absolute or relative to
+                      defaults.base_path (no sync).
+  status [--json]     Show alive/dead status for each tracked session.
+         [--activity] --json emits machine-readable output; --activity adds
+                      what each claude is doing (working/idle/asking).
   logs <name>         Show the captured stdout/stderr for a tracked session.
        [-f] [--path]  -f live-tails the log; --path prints the file path only.
   restart [--dry-run] Terminate and re-launch tracked sessions, reusing the
-          [<name>...] paths recorded in state (WSL/macOS). With no names,
-                      restarts every tracked session.
-  fork <workspace>    Launch a parallel session for a configured workspace
-       [<tag>]        (WSL/macOS). New name is <workspace>-<suffix>-<tag>
-                      (tag auto-numbers from 2 if omitted). --force replaces.
-  reset <name>        Relaunch claude inside the existing tab/window for <name>
-                      without closing it (WSL/macOS). For full kill-and-reopen
-                      use `rcm restart` instead.
+          [--resume]  paths recorded in state. With no names, restarts every
+          [<name>...] tracked session. --resume (mac only) continues the
+                      previous claude conversation in the new session.
+  fork <workspace>    Launch a parallel session for a configured workspace.
+       [<tag>]        New name is <workspace>-<suffix>-<tag> (tag auto-numbers
+                      from 2 if omitted). --force replaces.
+  reset <name>        Relaunch claude inside the existing tab / tmux window for
+                      <name> without closing it. For full kill-and-reopen use
+                      `rcm restart` instead.
   view <name>         Open a new Ghostty tab attached to <name>'s tmux
                       window inside the shared rcm tmux session, so you
                       can type into it directly (mac only). <name> is the
@@ -126,6 +156,8 @@ usage: rcm [sync|list|up|down|spot|status|logs|restart|fork|reset|view|handover]
                       saved handoff note (mac only).
   handover <name>     Hard-hang mode: extract context from the session log,
                       reset, and inject automatically (mac only).
+  board serve|once    Read-only board of sessions waiting / finished / working
+                      for a tablet (rcm board --help). Shows no replies.
 
 If no subcommand is given, `up` is used on WSL and `sync` elsewhere.
 EOF
@@ -169,6 +201,7 @@ main() {
     reset)   cmd_reset "$@" ;;
     view)    cmd_view "$@" ;;
     handover)     cmd_handover "$@" ;;
+    board)    cmd_board "$@" ;;
     *)
       echo "rcm: unknown subcommand: $sub" >&2
       usage >&2

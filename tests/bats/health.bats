@@ -104,6 +104,7 @@ seed_active_remote_control_collapsed() {
   printf '/rcm-article and /rcm-launch-claude are active topics\n' > "$RCM_LOGS_DIR/a.log"
   [ "$(health_log_state "$RCM_LOGS_DIR/a.log")" = "unknown" ]
 }
+
 # ---------------------------------------------------------------------------
 # `failed`: remote control was up (or tried) and is now down.
 #
@@ -229,4 +230,22 @@ seed_active_remote_control_collapsed() {
   [ "$(health_log_size "$RCM_LOGS_DIR/nope.log")" -eq 0 ]
   printf '12345' > "$RCM_LOGS_DIR/n.log"
   [ "$(health_log_size "$RCM_LOGS_DIR/n.log")" -eq 5 ]
+}
+
+# start_byte is a byte offset, so it can land inside a multibyte character
+# (claude's TUI prints plenty of them). Under a UTF-8 locale BSD sed used to
+# abort on the broken sequence and the state read as unknown.
+@test "health_log_state: start_byte splitting a multibyte char still reads the marker" {
+  source "$RCM_LIB/logs.sh"; source "$RCM_LIB/health.sh"
+  printf 'あ\x1b[1m/remote-control is active\n' > "$RCM_LOGS_DIR/a.log"
+  run env LC_ALL=en_US.UTF-8 bash -c "source '$RCM_LIB/health.sh'; health_log_state '$RCM_LOGS_DIR/a.log' 1"
+  [ "$status" -eq 0 ]
+  [ "$output" = "active" ]
+}
+
+@test "health_log_has_trust_prompt: start_byte splitting a multibyte char still detects it" {
+  source "$RCM_LIB/health.sh"
+  printf 'あ\x1b[2CIs\x1b[1Cthis\x1b[1Ca\x1b[1Cproject\x1b[1Cyou\x1b[1Ctrust?\n' > "$RCM_LOGS_DIR/a.log"
+  run env LC_ALL=en_US.UTF-8 bash -c "source '$RCM_LIB/health.sh'; health_log_has_trust_prompt '$RCM_LOGS_DIR/a.log' 1"
+  [ "$status" -eq 0 ]
 }

@@ -24,8 +24,14 @@ rcm_osascript() {
 # Usage: ghostty_view_window <session> <name>
 ghostty_view_window() {
   local session="$1" name="$2"
-  local tmux_bin="${RCM_TMUX:-tmux}"
-  local inner="bash -lc 'exec ${tmux_bin} attach -t \"${session}:${name}\"'"
+
+  # Attach through a per-tab grouped session (shared with lib/rcm-attach.sh via
+  # tmux_grouped_attach_cmd in lib/launcher-tmux.sh) so opening several tabs
+  # doesn't make them all snap to one window. The group is auto-named and
+  # cleans itself up when the tab closes (tmux removes an unattached, unnamed
+  # session with no processes left in it). See tmux_grouped_attach_cmd for the
+  # full rationale and the 2026-09-04 verification.
+  local inner="bash -lc 'exec $(tmux_grouped_attach_cmd "$session" "$name")'"
 
   # Escape backslashes then double quotes so `inner` embeds safely inside
   # the AppleScript double-quoted string literal below. `inner` has no

@@ -95,3 +95,20 @@ teardown() {
   run state_remove "anything"
   [ "$status" -eq 0 ]
 }
+
+@test "state_append records an optional group as a fourth column" {
+  source "$RCM_LIB/state.sh"
+  state_append alpha /a grp
+  state_append beta /b
+  [ "$(awk -F'\t' '$1=="alpha"{print $4}' "$(state_file_path)")" = "grp" ]
+  [ "$(awk -F'\t' '$1=="beta"{print NF}' "$(state_file_path)")" = "3" ]
+}
+
+@test "state_append_batch applies the group to every row; lookups find them" {
+  source "$RCM_LIB/state.sh"
+  printf 'a\t/a\nb\t/b\n' | state_append_batch grp
+  state_append c /c
+  [ "$(state_group_of a)" = "grp" ]
+  [ "$(state_group_of c)" = "" ]
+  [ "$(state_names_in_group grp | tr '\n' ' ')" = "a b " ]
+}
