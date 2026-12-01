@@ -5,22 +5,28 @@
 cmd_spot() {
   require_platform_any wsl mac || return 1
 
-  local name="" path="" force=0
+  local name="" path="" force=0 group=""
   while [ $# -gt 0 ]; do
     case "$1" in
       -h|--help)
         cat <<'EOF'
-usage: rcm spot [--force] [--dry-run] <name> <path>
+usage: rcm spot [--force] [--dry-run] [--group G] <name> <path>
   Launch a single ad-hoc `claude --remote-control <name>` tab for <path>.
   <path> may be absolute or relative to defaults.base_path in the config.
   --force     Replace the state row for <name> if it already exists.
-  --dry-run   Print the launch command (wt.exe on WSL, tmux on macOS)
-              without launching or updating state
+  --group G   Record the session under group G (see rcm down --group).
+  --dry-run   Print the wt.exe command without launching or updating state
               (equivalent to RCM_DRY_RUN=1).
 EOF
         return 0
         ;;
       --force) force=1; shift ;;
+      --group)
+        if [ $# -lt 2 ]; then
+          echo "rcm spot: --group requires a value" >&2
+          return 1
+        fi
+        group="$2"; shift 2 ;;
       --dry-run) RCM_DRY_RUN=1; shift ;;
       -*)
         echo "rcm spot: unknown flag: $1" >&2
@@ -47,6 +53,9 @@ EOF
   fi
 
   validate_session_name "$name" "rcm spot: name" || return 1
+  if [ -n "$group" ]; then
+    validate_session_name "$group" "rcm spot: --group" || return 1
+  fi
   validate_session_path "$path" "rcm spot: path" || return 1
 
   local config_path distro base_path suffix
@@ -69,8 +78,8 @@ EOF
   if [ -n "$suffix" ]; then
     validate_session_name "$suffix" "defaults.name_suffix" || return 1
     # Refuse names already ending in `-<suffix>` so we don't silently
-    # double-suffix (e.g. with name_suffix=dev, `rcm spot adhoc-dev ...` would
-    # otherwise produce `adhoc-dev-dev`). User must pass the bare base name.
+    # double-suffix (e.g. `rcm spot adhoc-dev ...` would otherwise produce
+    # `adhoc-dev-dev`). User must pass the bare base name.
     case "$name" in
       *"-$suffix")
         echo "rcm spot: name '$name' already ends in '-$suffix'; pass the bare base name (rcm appends the suffix)" >&2
@@ -135,6 +144,6 @@ EOF
   if [ "${RCM_DRY_RUN:-}" != "1" ]; then
     # --force semantics: drop any existing row for $name before appending.
     state_remove "$name"
-    state_append "$name" "$resolved"
+    state_append "$name" "$resolved" "$group"
   fi
 }

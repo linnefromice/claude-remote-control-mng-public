@@ -151,13 +151,13 @@ EOF
 {
   "defaults": {"base_path": "/Users/x/repos"},
   "workspaces": [
-    {"name": "a", "path": "some-org/cc-ch-ws-alpha"},
-    {"name": "b", "path": "some-org/cc-ch-ws-gamma"}
+    {"name": "a", "path": "someorg/cc-ch-ws-delta"},
+    {"name": "b", "path": "someorg/cc-ch-ws-gamma"}
   ]
 }
 EOF
   result=$(load_config "$TMP/c.json")
-  expected=$(printf 'a\t/Users/x/repos/some-org/cc-ch-ws-alpha\nb\t/Users/x/repos/some-org/cc-ch-ws-gamma')
+  expected=$(printf 'a\t/Users/x/repos/someorg/cc-ch-ws-delta\nb\t/Users/x/repos/someorg/cc-ch-ws-gamma')
   [ "$result" = "$expected" ]
 }
 
@@ -244,7 +244,7 @@ EOF
 
 @test "validate_session_name accepts plain identifiers" {
   source "$RCM_LIB/config.sh"
-  run validate_session_name "ai-research-lab"
+  run validate_session_name "my-repo"
   [ "$status" -eq 0 ]
   run validate_session_name "snake_case"
   [ "$status" -eq 0 ]
@@ -338,9 +338,9 @@ JSON
 @test "config_name_suffix prints the configured value" {
   source "$RCM_LIB/config.sh"
   cat > "$TMP/sfx2.json" <<JSON
-{"defaults":{"name_suffix":"mymac"},"workspaces":[{"name":"x","path":"/y"}]}
+{"defaults":{"name_suffix":"mac"},"workspaces":[{"name":"x","path":"/y"}]}
 JSON
-  [ "$(config_name_suffix "$TMP/sfx2.json")" = "mymac" ]
+  [ "$(config_name_suffix "$TMP/sfx2.json")" = "mac" ]
 }
 
 @test "config_permission_mode prints the configured value" {
@@ -480,4 +480,45 @@ YAML
   run config_normalize_to_json "$TMP/multi.yaml"
   [ "$status" -ne 0 ]
   [[ "$output" == *"single document"* ]]
+}
+
+# BSD (macOS) mktemp only substitutes X's at the END of the template, so a
+# template like `rcm-config.XXXXXX.json` creates a file named literally
+# `rcm-config.XXXXXX.json` and every later call dies with "File exists".
+# GNU mktemp accepts the trailing suffix, which is why this only broke on mac.
+@test "config_normalize_to_json creates a unique temp file on BSD and GNU mktemp" {
+  source "$RCM_LIB/config.sh"
+  cat > "$TMP/one.yaml" <<'YAML'
+defaults: {distro: Ubuntu}
+workspaces:
+  - {name: only, path: /o}
+YAML
+  cp "$TMP/one.yaml" "$TMP/two.yaml"
+  local p1 p2
+  p1=$(config_normalize_to_json "$TMP/one.yaml")
+  p2=$(config_normalize_to_json "$TMP/two.yaml")
+  [[ "$p1" != *XXXXXX* ]]
+  [ "$p1" != "$p2" ]
+  [ -f "$p1" ]
+  [ -f "$p2" ]
+  rm -f "$p1" "$p2"
+}
+
+@test "config_normalize_to_json fails cleanly when mktemp cannot create a file" {
+  source "$RCM_LIB/config.sh"
+  cat > "$TMP/in.yaml" <<'YAML'
+defaults: {distro: Ubuntu}
+workspaces:
+  - {name: only, path: /o}
+YAML
+  mkdir -p "$TMP/bin"
+  cat > "$TMP/bin/mktemp" <<'STUB'
+#!/usr/bin/env bash
+echo "mktemp: simulated failure" >&2
+exit 1
+STUB
+  chmod +x "$TMP/bin/mktemp"
+  PATH="$TMP/bin:$PATH" run config_normalize_to_json "$TMP/in.yaml"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"temp file"* ]]
 }

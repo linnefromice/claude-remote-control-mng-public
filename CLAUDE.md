@@ -1,8 +1,9 @@
 # Working in this repository with Claude
 
 This repository is **claude-remote-control-mng** (`rcm`) — a bash CLI that
-syncs multiple Git repos and launches `claude --remote-control` sessions,
-either in Windows Terminal tabs (WSL) or in a tmux session (macOS).
+syncs multiple Git repos and launches `claude --remote-control` sessions in
+windows of a shared tmux session (macOS and WSL; WSL can opt back into the
+legacy Windows Terminal tab launcher with `RCM_WSL_BACKEND=wt`).
 
 The sections below tell Claude how to (a) help operate `rcm` itself and (b)
 act as the natural-language front end for ad-hoc `rcm spot` launches.
@@ -21,16 +22,22 @@ act as the natural-language front end for ad-hoc `rcm spot` launches.
   `lib/health.sh` first: a locally-active-yet-cloud-stale session still
   classifies as active, so `--verify` catches "never started" and "stuck
   connecting", not "unreachable from the phone".
-- `bin/rcm down [--name N] [--force]` — terminate sessions launched by `rcm`.
+- `bin/rcm down [--name N]... [--group G] [--force]` — terminate sessions
+  launched by `rcm`. `--name` may be repeated; `--group` stops every session
+  launched with `--group G` (`up` / `spot` / `fork` accept `--group`).
 - `bin/rcm spot <name> <path>` — ad-hoc launch of a single `claude --remote-control` tab.
-- `bin/rcm status [--json]` — alive/dead state of tracked sessions. Use `--json`
-  when you need to parse the result (e.g., to check if a specific session is
-  still up before deciding to `down` or relaunch).
+- `bin/rcm status [--json] [--activity]` — alive/dead state of tracked
+  sessions. Use `--json` when you need to parse the result (e.g., to check if
+  a specific session is still up before deciding to `down` or relaunch).
+  `--activity` adds what each live claude is doing (`working` / `idle` /
+  `asking` on a choice menu / `new`), read from its transcript.
 - `bin/rcm logs <name>` — show stdout/stderr captured from a session. `-f`
   live-tails, `--path` prints the log file path only. Useful for asking
   "what did claude say in tab X" after the terminal buffer scrolled.
-- `bin/rcm restart [<name>...]` — `rcm down` + relaunch using the same
-  recorded path. No name → restarts everything tracked.
+- `bin/rcm restart [--resume] [<name>...]` — `rcm down` + relaunch using the
+  same recorded path. No name → restarts everything tracked. `--resume`
+  (tmux backend) types `/resume <uuid>` into the new claude so it continues
+  the previous conversation; it refuses when that conversation is mid-turn.
 - `bin/rcm fork <workspace> [<tag>]` — launch a parallel session on a
   configured workspace. Use when the user wants two sessions on the
   same repo (e.g. "implementation" + "investigation"). Pass the bare
@@ -43,9 +50,9 @@ act as the natural-language front end for ad-hoc `rcm spot` launches.
   cloud error / cache overrun on a specific session and wants to reset
   just claude (the tab, the wrapper, and the log file all keep going).
   Distinct from `rcm restart`, which closes the tab and opens a new one.
-- `bin/rcm view <name>` — mac only: open a new Ghostty tab attached
-  directly to `<name>`'s tmux window inside the shared `rcm` tmux
-  session, so the user can type into that session immediately instead
+- `bin/rcm view <name>` — tmux backend (mac, or WSL): open a new Ghostty
+  tab (mac) or Windows Terminal tab (WSL) attached directly to `<name>`'s
+  tmux window inside the shared `rcm` tmux session, so the user can type into that session immediately instead
   of `tmux attach -t rcm` + manual window switching. Use this when the
   user wants to actually interact with a running mac session, not just
   watch its log (`rcm logs -f`) or reset claude inside it (`rcm reset`).
@@ -62,7 +69,7 @@ act as the natural-language front end for ad-hoc `rcm spot` launches.
   Two empty cases differ deliberately: no tmux windows at all is treated as
   "nothing was launched" and exits non-zero, while a session holding only
   ad-hoc windows prints a note and exits 0. Takes `--dry-run`.
-- `bin/rcm handover <save|apply> <name>` — mac only: capture a stuck
+- `bin/rcm handover <save|apply> <name>` — tmux backend: capture a stuck
   session's context and inject it into a fresh session. `save` while
   claude is still interactive; `apply` to reset + prime the new claude;
   the bare `rcm handover <name>` form extracts context from the session
@@ -221,19 +228,28 @@ tagged with the previous suffix linger in state as orphans.
 ## Constraints worth knowing
 
 - The whole launch family — `up`, `down`, `status`, `spot`, `fork`,
-  `restart`, `reset` (and `up --verify`) — works on **WSL and macOS**. On WSL
-  it uses Windows Terminal tabs (`wt.exe`); on macOS a shared **tmux** session
-  (`lib/launcher-tmux.sh`) — one window per workspace, session named `rcm`
-  (override `RCM_TMUX_SESSION`). The gate is `require_platform_any wsl mac`.
-  Notable mac specifics:
-    - `down`/`status` are platform-agnostic (they find/kill claude via
+  `restart`, `reset` (and `up --verify`) — works on **WSL and macOS**. Both
+  use a shared **tmux** session (`lib/launcher-tmux.sh`) — one window per
+  workspace, session named `rcm` (override `RCM_TMUX_SESSION`). On WSL,
+  `rcm up` also opens a Windows Terminal tab attached to each window (skip
+  with `--no-view`); closing that tab only detaches. `rcm_backend`
+  (`lib/platform.sh`) picks the backend: always `tmux` on mac; on WSL `tmux`
+  unless `RCM_WSL_BACKEND=wt` / `defaults.wsl_backend: wt` selects the legacy
+  Windows Terminal tab launcher (`lib/launcher.sh`). The gate is
+  `require_platform_any wsl mac`; tmux-only commands use
+  `require_tmux_backend`. Notable specifics:
+    - `down`/`status` are backend-agnostic (they find/kill claude via
       `pgrep -f "claude --remote-control <name>"`); `up`/`spot`/`fork`/
-      `restart` just branch their launch step to `tmux_launch`.
-    - `reset` on mac uses `tmux respawn-window -k` (relaunch claude in the
-      same window; pipe-pane log survives) instead of the WSL wrapper +
-      SIGUSR1 marker.
+      `restart` go through `launch_dispatch`, which branches on the backend.
+    - `reset` decides per session: a tmux window is respawned with
+      `tmux respawn-window -k` (relaunch claude in the same window;
+      pipe-pane log survives); a legacy wt session is signalled via the
+      wrapper + SIGUSR1 marker.
+    - Target tmux windows with `rcm_tmux_window` (`session:=name`). A bare
+      `session:name` falls back to a prefix match, so a command aimed at a
+      closed `foo` would hit the fork `foo-2`.
     - `up --verify` works on both: it reads each session's log (fed by
-      `script` on WSL, `pipe-pane` on mac) and classifies it via
+      `pipe-pane` on the tmux backend, `script` on wt) and classifies it via
       `health_log_state` as `active` / `connecting` / `failed` / `unknown`.
       Two things to know before trusting or debugging it:
         - The status markers are the TUI **footer**, re-rendered constantly,
@@ -251,21 +267,27 @@ tagged with the previous suffix linger in state as orphans.
       this (it uses pgrep, not the log), so `alive` + `failed` is a normal and
       important combination: the process is up, the phone can't reach it.
   macOS needs **bash 4+** (`brew install bash`; stock `/bin/bash` is 3.2 and
-  the codebase uses bash-4 features) and **tmux** on PATH.
+  the codebase uses bash-4 features) and **tmux** on PATH. `bin/rcm`
+  re-execs itself under a Homebrew bash when started by 3.2 (`RCM_BASH`
+  points it elsewhere).
   NOTE: a freshly cloned repo shows claude's folder-trust prompt on first
   launch (separate from `--dangerously-skip-permissions`), which blocks
-  remote-control until accepted. rcm handles it in two layers on mac:
+  remote-control until accepted. rcm handles it in two layers on the tmux
+  backend:
   `pre_trust_folder` (`lib/launcher-tmux.sh`) sets
   `.projects["<path>"].hasTrustDialogAccepted = true` in `~/.claude.json`
   before launch — that key, not `~/.claude/projects/<slug>/`, is what claude
   reads as consent (2.1.217 prompted with only the dir present). It merges into
   the existing entry, skips when already true, and never creates the file. Then
   `rcm up --verify` (`lib/commands/up.sh`) auto-answers via `tmux send-keys` if
-  the prompt appears anyway.
+  the prompt appears anyway. The prompt's default option is "No, exit", so it
+  sends `Down` and then `Enter` as two separate calls — a bare Enter kills
+  claude.
   Two things to remember when debugging this: a concurrently-running claude can
   write its in-memory `~/.claude.json` back over what rcm set; and the symptom
   is `rcm status` reporting `alive` while `health_log_state` stays `unknown`.
-  Answer it manually with `tmux send-keys -t rcm:<name> "" Enter`.
+  Answer it manually with `tmux send-keys -t rcm:<name> Down` then
+  `tmux send-keys -t rcm:<name> Enter`.
   When matching claude's TUI output in a log, remember the TUI positions each
   word with a cursor-move escape, so CSI stripping joins words with NO spaces
   (`Isthisaprojectyoucreatedoroneyoutrust?`). Both `health_log_state` and

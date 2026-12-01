@@ -1,7 +1,7 @@
 # `rcm logs` — show or tail the stdout/stderr captured from a tracked
 # session. The launcher captures claude's output to `<name>.log` in append
-# mode (`script` on WSL, `tmux pipe-pane` on macOS), so the file grows
-# across every (re)launch of the session.
+# mode (`script` on WSL, `tmux pipe-pane` on the tmux backend), so the file
+# grows across every (re)launch of the session.
 # Depends on: lib/config.sh (validate_session_name), lib/logs.sh
 #             (rcm_log_file).
 cmd_logs() {
@@ -13,7 +13,7 @@ cmd_logs() {
       -h|--help)
         cat <<'EOF'
 usage: rcm logs [-f|--follow] [--path] <name>
-  Print the recent stdout/stderr captured from session <name>.
+  Print the captured stdout/stderr of session <name>.
   -f, --follow   Live-tail the log instead of paging through it.
   --path         Just print the absolute log file path and exit.
   <name>         The canonical (post-suffix) session name — match the

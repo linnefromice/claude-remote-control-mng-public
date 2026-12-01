@@ -15,20 +15,26 @@
 cmd_fork() {
   require_platform_any wsl mac || return 1
 
-  local name="" tag="" force=0
+  local name="" tag="" force=0 group=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --force) force=1; shift ;;
+      --group)
+        if [ $# -lt 2 ]; then
+          echo "rcm fork: --group requires a value" >&2
+          return 1
+        fi
+        group="$2"; shift 2 ;;
       --dry-run) RCM_DRY_RUN=1; shift ;;
       -h|--help)
         cat <<'EOF'
-usage: rcm fork [--force] [--dry-run] <workspace> [<tag>]
+usage: rcm fork [--force] [--dry-run] [--group G] <workspace> [<tag>]
   Launch an additional claude --remote-control tab for a configured
   workspace. The new session name is `<workspace>-<suffix>-<tag>`
   (auto-numbered starting at 2 when <tag> is omitted).
   --force     Replace the existing session with this name if one exists.
-  --dry-run   Print the launch command (wt.exe on WSL, tmux on macOS)
-              without launching or updating state.
+  --dry-run   Print the wt.exe command without launching or updating state.
+  --group G   Record the session under group G (see rcm down --group).
 EOF
         return 0 ;;
       -*)
@@ -54,6 +60,9 @@ EOF
   fi
 
   validate_session_name "$name" "rcm fork: workspace name" || return 1
+  if [ -n "$group" ]; then
+    validate_session_name "$group" "rcm fork: --group" || return 1
+  fi
   if [ -n "$tag" ]; then
     validate_session_name "$tag" "rcm fork: tag" || return 1
   fi
@@ -159,6 +168,6 @@ EOF
   if [ "${RCM_DRY_RUN:-}" != "1" ]; then
     # --force semantics: drop any existing row before appending.
     state_remove "$full_name"
-    state_append "$full_name" "$workspace_path"
+    state_append "$full_name" "$workspace_path" "$group"
   fi
 }

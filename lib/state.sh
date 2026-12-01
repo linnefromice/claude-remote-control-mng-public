@@ -32,28 +32,51 @@ state_clear() {
 }
 
 # Append a single entry to the state file.
-# Usage: state_append <name> <path>
-# Writes one TSV row: name<TAB>path<TAB>launched_at (ISO-8601 UTC).
-# Constraint: name and path must not contain tab or newline characters.
+# Usage: state_append <name> <path> [<group>]
+# Writes one TSV row: name<TAB>path<TAB>launched_at (ISO-8601 UTC), plus
+# <TAB>group when a group is given (`--group` on up/spot/fork, so a batch
+# launched for one task can be stopped together with `rcm down --group`).
+# Constraint: name, path and group must not contain tab or newline characters.
 state_append() {
-  local name="$1" path="$2"
+  local name="$1" path="$2" group="${3:-}"
   state_ensure_dir
   local ts
   ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-  printf '%s\t%s\t%s\n' "$name" "$path" "$ts" >> "$(state_file_path)"
+  _state_row "$name" "$path" "$ts" "$group" >> "$(state_file_path)"
+}
+
+# Format one state row (no trailing-newline surprises): see state_append.
+_state_row() {
+  local name="$1" path="$2" ts="$3" group="${4:-}"
+  if [ -n "$group" ]; then
+    printf '%s\t%s\t%s\t%s\n' "$name" "$path" "$ts" "$group"
+  else
+    printf '%s\t%s\t%s\n' "$name" "$path" "$ts"
+  fi
 }
 
 # Append a batch of entries from stdin (TSV: name<TAB>path).
-# Same timestamp is applied to all rows in the batch.
+# Same timestamp (and optional <group>) is applied to all rows in the batch.
+# Usage: ... | state_append_batch [<group>]
 state_append_batch() {
   state_ensure_dir
-  local ts file name path
+  local group="${1:-}" ts file name path
   ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   file="$(state_file_path)"
-  while IFS=$'\t' read -r name path || [ -n "$name" ]; do
+  while IFS=$'\t' read -r name path _ || [ -n "$name" ]; do
     [ -z "$name" ] && continue
-    printf '%s\t%s\t%s\n' "$name" "$path" "$ts" >> "$file"
+    _state_row "$name" "$path" "$ts" "$group" >> "$file"
   done
+}
+
+# Print the group recorded for <name> (empty when none).
+state_group_of() {
+  state_read | awk -F'\t' -v t="$1" '$1 == t { g = $4 } END { print g }'
+}
+
+# Print the names whose group is <group>, one per line.
+state_names_in_group() {
+  state_read | awk -F'\t' -v g="$1" '$1 != "" && $4 == g { print $1 }'
 }
 
 # Print state file contents to stdout. Empty if no file or empty file.

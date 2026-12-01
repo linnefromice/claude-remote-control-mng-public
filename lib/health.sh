@@ -69,9 +69,12 @@ health_log_state() {
   # whole file (start_byte 0) and +<size+1> means "only bytes appended
   # since". Strip ANSI escapes (same approach as reading `rcm logs`) before
   # matching, since the TUI interleaves cursor codes within the marker text.
+  # LC_ALL=C: start_byte can land inside a multibyte character, and BSD sed
+  # under a UTF-8 locale aborts on the broken sequence ("illegal byte
+  # sequence"), leaving nothing to match. Every marker is ASCII.
   local stripped
   stripped="$(tail -c +"$((start_byte + 1))" "$log_file" 2>/dev/null \
-    | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
+    | LC_ALL=C sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
 
   # Every marker ends with the keyword that names its state, so the `case`
   # below can key on the tail of whichever one came last.
@@ -82,7 +85,7 @@ health_log_state() {
   re+='|Remote[[:space:]]*Control[[:space:]]*disconnected)'
 
   local last
-  last="$(printf '%s' "$stripped" | grep -oE "$re" | tail -1)"
+  last="$(printf '%s' "$stripped" | LC_ALL=C grep -aoE "$re" | tail -1)"
 
   case "$last" in
     *active)                echo "active" ;;
@@ -102,14 +105,14 @@ health_log_has_trust_prompt() {
   [ -f "$log_file" ] || return 1
   local stripped
   stripped="$(tail -c +"$((start_byte + 1))" "$log_file" 2>/dev/null \
-    | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
+    | LC_ALL=C sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g')"
   # The TUI positions each word with a cursor-move escape, so after CSI
   # stripping the words join with no spaces at all
   # (`Isthisaprojectyoucreatedoroneyoutrust?`). Allow optional whitespace
   # between every word — same trap `health_log_state` handles for
   # `/rc connecting`.
   printf '%s' "$stripped" \
-    | grep -qE '(I[[:space:]]*trust[[:space:]]*this[[:space:]]*folder|Is[[:space:]]*this[[:space:]]*a[[:space:]]*project[[:space:]]*you[[:space:]]*(created|trust))'
+    | LC_ALL=C grep -aqE '(I[[:space:]]*trust[[:space:]]*this[[:space:]]*folder|Is[[:space:]]*this[[:space:]]*a[[:space:]]*project[[:space:]]*you[[:space:]]*(created|trust))'
 }
 
 # Current size of a session's log in bytes (0 if absent). Callers record
